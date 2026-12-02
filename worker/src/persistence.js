@@ -87,9 +87,27 @@ function* worldJsonRecords(value,ancestors=new Set(),key='',packedKnowledge=fals
   ancestors.add(value);
   if(Array.isArray(value)){
     yield '[';
-    for(let i=0;i<value.length;i++){
+    for(let i=0;i<value.length;){
       if(i)yield ',';
-      yield* worldJsonRecords(value[i],ancestors,String(i),packedKnowledge,indexDictionary);
+      // Packed checkpoints contain millions of scalar index entries. Let the
+      // native serializer handle short runs while bounding temporary strings.
+      const batch=[];
+      let units=0;
+      while(batch.length<256&&i+batch.length<value.length){
+        const item=value[i+batch.length],type=typeof item;
+        if(item!==null&&type!=='number'&&type!=='boolean'&&type!=='string'&&type!=='undefined')break;
+        const size=type==='string'?item.length:0;
+        if(units+size>16384)break;
+        batch.push(item);
+        units+=size;
+      }
+      if(batch.length){
+        yield JSON.stringify(batch).slice(1,-1);
+        i+=batch.length;
+      }else{
+        yield* worldJsonRecords(value[i],ancestors,String(i),packedKnowledge,indexDictionary);
+        i++;
+      }
     }
     yield ']';
   }else{
