@@ -171,3 +171,22 @@ test('legacy full-array snapshots migrate once without changing private logical 
  assert.equal(packed.knowledgeArchive.stats().pageReads,0);
  assert.equal(JSON.stringify(packed.world.citizens[0].knowledge),expected);
 });
+
+test('cold verification groups small durable bins without warming the read cache',async t=>{
+ const {KnowledgeArchive}=await import('../worker/src/knowledge-archive.js');
+ const storage=sqliteStorage();t.after(()=>storage.db.close());
+ storage.sql.exec('CREATE TABLE knowledge_bins(id TEXT PRIMARY KEY,data BLOB NOT NULL) WITHOUT ROWID');
+ const archive=new KnowledgeArchive(storage.sql);
+ for(let i=0;i<256;i++){
+  const data=new Uint8Array(16*1024);new DataView(data.buffer).setUint32(0,i);
+  const id=createHash('sha256').update(data).digest('hex');
+  storage.sql.exec('INSERT INTO knowledge_bins(id,data) VALUES(?,?)',id,data);
+  archive.bins.set(id,{id,size:data.length,sha256:id});
+  archive.pages.set(i,{binId:id});
+ }
+ let yields=0;
+ await archive.verifyBacking(async()=>{yields++;});
+ assert.equal(archive.sqlRowsRead,256,'check every referenced bin');
+ assert.ok(yields>1&&yields<=16,`expected bounded batches, saw ${yields} scheduler yields`);
+ assert.equal(archive.binCacheBytes,0,'verification must not retain old archive bytes');
+});
