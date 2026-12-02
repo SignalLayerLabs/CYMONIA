@@ -7,6 +7,7 @@ import {CompactStringIndex} from '../../world/compact-string-index.js';
 const PAGE_UNITS=65536,CACHE_UNITS=524288,DIRTY_UNITS=524288;
 const BACKING_BYTES=32*1024*1024;
 const BIN_BYTES=1024*1024,BIN_CACHE_BYTES=8*1024*1024;
+const VERIFY_BATCH_BINS=32,VERIFY_BATCH_BYTES=512*1024;
 const INDEX_STRINGS=65536,INDEX_STRING_UNITS=2*1024*1024;
 const encoder=new TextEncoder(),decoder=new TextDecoder();
 const numeric=key=>typeof key==='string'&&/^(0|[1-9][0-9]*)$/.test(key);
@@ -116,17 +117,22 @@ export class KnowledgeArchive {
     while(store.entityCache.size>128||store.entityCacheIndices>8192)this.dropEntityMatches(store.entityCache.values().next().value);
     while(this.entityMatchCache.size>16384||this.entityMatchIndices>65536)this.dropEntityMatches(this.entityMatchCache.keys().next().value);
   }
-  readBin(id){
-    let bytes=this.binCache.get(id);
-    if(bytes){this.binCache.delete(id);this.binCache.set(id,bytes);return bytes;}
+  readBinBytes(id){
     const descriptor=this.bins.get(id);
     if(!descriptor)throw new Error('knowledge_bin_descriptor_missing');
     let row;
     try{row=[...this.sql.exec('SELECT data FROM knowledge_bins WHERE id=?',id)][0];this.sqlRowsRead++;}
     catch(error){throw new Error('knowledge_bin_load_failed',{cause:error});}
     if(!row)throw new Error('knowledge_bin_missing');
-    bytes=new Uint8Array(row.data);
-    if(bytes.length!==descriptor.size||archiveDigest(bytes)!==descriptor.sha256)throw new Error('knowledge_bin_integrity');
+    const bytes=new Uint8Array(row.data);
+    if(bytes.length!==descriptor.size)throw new Error('knowledge_bin_integrity');
+    return bytes;
+  }
+  readBin(id){
+    const cached=this.binCache.get(id);
+    if(cached){this.binCache.delete(id);this.binCache.set(id,cached);return cached;}
+    const bytes=this.readBinBytes(id);
+    if(archiveDigest(bytes)!==this.bins.get(id).sha256)throw new Error('knowledge_bin_integrity');
     if(bytes.length<=this.maxBinCacheBytes){
       this.binCache.set(id,bytes);this.binCacheBytes+=bytes.length;
       while(this.binCacheBytes>this.maxBinCacheBytes){const first=this.binCache.keys().next().value;
@@ -135,7 +141,26 @@ export class KnowledgeArchive {
     return bytes;
   }
   async verifyBacking(yieldRuntime=async()=>{}){
-    for(const id of this.referencedBins()){this.readBin(id);await yieldRuntime();}
+    // Mature snapshots may reference thousands of small bins. Bound each
+    // verification batch by rows and bytes without caching the cold archive.
+    let batch=[],batchBytes=0;
+    const verifyBatch=async()=>{
+      await Promise.all(batch.map(async id=>{
+        const digest=await crypto.subtle.digest('SHA-256',this.readBinBytes(id));
+        const sha256=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+        if(sha256!==this.bins.get(id).sha256)throw new Error('knowledge_bin_integrity');
+      }));
+      batch=[];
+      batchBytes=0;
+      await yieldRuntime();
+    };
+    for(const id of this.referencedBins()){
+      const size=this.bins.get(id)?.size??0;
+      if(batch.length&&(batch.length>=VERIFY_BATCH_BINS||batchBytes+size>VERIFY_BATCH_BYTES))await verifyBatch();
+      batch.push(id);
+      batchBytes+=size;
+    }
+    if(batch.length)await verifyBatch();
   }
   referencedBins(){return [...new Set([...this.pages.values()].filter(p=>p.binId!=null).map(p=>p.binId))];}
   stagedBinCount(){
