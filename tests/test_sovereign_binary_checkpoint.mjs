@@ -54,3 +54,27 @@ test('canonical encoding releases disposable read caches after durable bin stagi
   const {instance:r}=await wake(storage);assert.equal(r.world.citizens[0].knowledge[0].provenance[0].eventId,'original:0');
   assert.equal(r.world.citizens[0].knowledge[2999].provenance[0].eventId,'original:2999');
 });
+
+test('large scalar index columns keep identical wire bytes with bounded serializer work',async t=>{
+  const world={clock:{worldMinute:13},citizens:[],ledger:[],
+    indices:Array.from({length:5000},(_,i)=>i),
+    mixed:[...Array(255).fill('è'),undefined,NaN,Infinity,-0,,['\uD800'],{text:'a'.repeat(80000)},null],
+    longStrings:['x'.repeat(10000),'y'.repeat(10000),'z'.repeat(20000),'tail']};
+  const native=JSON.stringify,expected=native(world);
+  let scalarCalls=0,largestBatch=0,largestStringBatch=0;
+  t.mock.method(JSON,'stringify',function(value,...args){
+    if(typeof value==='number')scalarCalls++;
+    if(Array.isArray(value)){
+      largestBatch=Math.max(largestBatch,value.length);
+      const units=value.reduce((sum,item)=>sum+(typeof item==='string'?item.length:0),0);
+      largestStringBatch=Math.max(largestStringBatch,units);
+    }
+    return native.call(this,value,...args);
+  });
+  const saved=await encodeWorldSnapshotParts(world,{binaryParts:true,sealDue:true});
+  assert.equal(saved.stateSha256,createHash('sha256').update(expected).digest('hex'));
+  assert.deepEqual(await decodeWorldSnapshot(saved.parts),JSON.parse(expected));
+  assert.ok(scalarCalls<32,`expected batched native serialization, saw ${scalarCalls} scalar calls`);
+  assert.ok(largestBatch>1&&largestBatch<=256);
+  assert.ok(largestStringBatch>=10000&&largestStringBatch<=16384);
+});
