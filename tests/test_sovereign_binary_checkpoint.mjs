@@ -41,15 +41,21 @@ test('canonical SQLite staging uses bounded binary rows and restores an exact pr
 });
 
 test('canonical encoding releases disposable read caches after durable bin staging without discarding private evidence',async t=>{
+  const {knowledgeStorage}=await import('../world/knowledge-storage.js');
   const storage=sqliteStorage();t.after(()=>storage.db.close());const {instance}=await wake(storage);
   instance.world.citizens[0].knowledge=Array.from({length:3000},(_,i)=>({concept:`cache-proof:${i}`,active:true,confidence:.8,provenance:[{kind:'observation',eventId:`original:${i}`}]}));
   await instance.persist({forceSeal:true});
   const first=instance.world.citizens[0].knowledge[0];assert.equal(first.provenance[0].eventId,'original:0');
   assert.ok(instance.knowledgeArchive.binCacheBytes>0);
+  const store=knowledgeStorage(instance.world.citizens[0].knowledge);
+  assert.ok(store.lookupIndex);
+  instance.lastSnapshotChunkCount=31;
   await instance.persist({forceSeal:true});
   assert.equal(instance.knowledgeArchive.binCacheBytes,0);
   assert.equal(instance.knowledgeArchive.cachedCodeUnits,0);
   assert.equal(instance.knowledgeArchive.serializedCodeUnits,0);
+  assert.equal(store.lookupIndex,null);
+  assert.ok(store.has('cache-proof:2999'),'concept lookup is reconstructed from the durable columns');
   assert.equal(instance.world.citizens[0].knowledge[2999].provenance[0].eventId,'original:2999');
   const {instance:r}=await wake(storage);assert.equal(r.world.citizens[0].knowledge[0].provenance[0].eventId,'original:0');
   assert.equal(r.world.citizens[0].knowledge[2999].provenance[0].eventId,'original:2999');
