@@ -190,3 +190,21 @@ test('cold verification groups small durable bins without warming the read cache
  assert.ok(yields>1&&yields<=16,`expected bounded batches, saw ${yields} scheduler yields`);
  assert.equal(archive.binCacheBytes,0,'verification must not retain old archive bytes');
 });
+
+test('cold recovery defers dead citizens’ transient concept indexes without dropping knowledge',async t=>{
+ const {knowledgeStorage}=await import('../world/knowledge-storage.js');
+ const storage=sqliteStorage();t.after(()=>storage.db.close());const {instance}=await wake(storage);
+ const citizen=instance.world.citizens[0],knowledge=entries(300);
+ knowledge[0].active=false;
+ knowledge[3].concept=knowledge[9].concept=knowledge[0].concept;
+ citizen.alive=false;citizen.body.alive=false;citizen.deathWorldMinute=0;citizen.knowledge=knowledge;
+ await instance.persist({forceSeal:true});
+ const {instance:restored}=await wake(storage),loaded=restored.world.citizens[0];
+ const store=knowledgeStorage(loaded.knowledge);
+ assert.equal(store.lookupIndex,null,'inactive archive should not allocate a transient hash table on wake');
+ assert.equal(JSON.stringify(loaded.knowledge),JSON.stringify(knowledge));
+ assert.equal(store.lookupIndex,null,'reading the archived records does not need the concept hash table');
+ assert.equal(store.lookup(knowledge[0].concept).provenance[0].eventId,'private:3');
+ loaded.knowledge[3].active=false;
+ assert.equal(store.lookup(knowledge[0].concept).provenance[0].eventId,'private:9');
+});

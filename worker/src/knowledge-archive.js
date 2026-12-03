@@ -238,13 +238,14 @@ export class KnowledgeArchive {
     // A checkpoint needs the immutable text, not a second graph of decoded evidence.
     this.cache.clear();this.cachedCodeUnits=0;
   }
-  releaseReadCaches(){
+  releaseReadCaches({dropLookupIndexes=false}={}){
     // Packed checkpoint encoding reads directory metadata, never bin bodies.
     // After staging, discard these reloadable copies before allocating gzip
     // and SQLite buffers. Pending pages and every durable descriptor remain.
     this.cache.clear();this.cachedCodeUnits=0;
     this.serializedCache.clear();this.serializedCodeUnits=0;
     this.binCache.clear();this.binCacheBytes=0;
+    if(dropLookupIndexes)for(const store of this.stores)store.lookupIndex=null;
   }
   recordUnits(id,offset){
     const ends=this.pages.get(id)?.ends;
@@ -337,7 +338,8 @@ export class KnowledgeArchive {
     const n=saved.concepts.length;
     for(const field of ['active','entities','rows','offsets','sourceCounts'])if(!Array.isArray(saved[field])||saved[field].length!==n)throw new Error('knowledge_index_invalid');
     store.concepts=saved.concepts.map(value=>this.internIndexString(value));
-    store.lookupIndex=new CompactStringIndex(store.concepts,n);
+    const lookupIndex=citizen.alive===false?null:new CompactStringIndex(store.concepts,n);
+    store.lookupIndex=lookupIndex;
     store.entities=saved.entities.map(value=>Array.isArray(value)?value.map(id=>this.internIndexString(id)):this.internIndexString(value));
     for(const field of ['rows','offsets','sourceCounts'])store[field]=indexColumn(saved[field]);
     store.active=indexColumn(saved.active,true);
@@ -350,7 +352,7 @@ export class KnowledgeArchive {
       page.concepts[offset]=store.concepts[i];
       this.pageRefs.set(store.rows[i],this.pageRefs.get(store.rows[i])+1);
       store.sourceCount+=store.sourceCounts[i];if(store.active[i]){store.activeCount++;
-        if(!store.lookupIndex.has(store.concepts[i]))store.lookupIndex.set(store.concepts[i],i);}
+        if(lookupIndex&&!lookupIndex.has(store.concepts[i]))lookupIndex.set(store.concepts[i],i);}
     }
     this.stores.add(store);this.citizenStores.set(citizen,store);citizen.knowledge=store.array;return store.array;
   }
@@ -434,8 +436,8 @@ class ArchivedKnowledge {
   indexEntry(index,entry){
     const was=this.active[index],concept=this.concepts[index];
     const oldEntities=this.entities[index];
-    const wasIndexed=this.lookupIndex.get(concept)===index;
-    if(wasIndexed)this.lookupIndex.delete(concept);
+    const lookupIndex=this.lookupIndex,wasIndexed=lookupIndex?.get(concept)===index;
+    if(wasIndexed)lookupIndex.delete(concept);
     if(was)this.activeCount--;
     this.concepts[index]=this.archive.internIndexString(entry.concept);this.active[index]=entry.active!==false;
     if(!entry.concept&&entry.id)this.fallbackIds.set(index,this.archive.internIndexString(entry.id));else this.fallbackIds.delete(index);
@@ -454,10 +456,10 @@ class ArchivedKnowledge {
     if(wasIndexed){
       if(concept!==entry.concept||!this.active[index]){
         const replacement=this.concepts.findIndex((id,i)=>id===concept&&this.active[i]);
-        if(replacement>=0)this.lookupIndex.set(concept,replacement);
+        if(replacement>=0)lookupIndex.set(concept,replacement);
       }
     }
-    if(this.active[index]&&(!this.lookupIndex.has(entry.concept)||index<this.lookupIndex.get(entry.concept)))this.lookupIndex.set(this.concepts[index],index);
+    if(lookupIndex&&this.active[index]&&(!lookupIndex.has(entry.concept)||index<lookupIndex.get(entry.concept)))lookupIndex.set(this.concepts[index],index);
   }
   raw(index){
     const pending=this.dirty.get(index);if(pending)return pending.entry;
@@ -466,12 +468,23 @@ class ArchivedKnowledge {
       throw new Error('knowledge_page_record_mismatch');
     return entry;
   }
+  conceptIndex(){
+    if(this.lookupIndex)return this.lookupIndex;
+    // The ordered canonical columns are sufficient to reconstruct lookups.
+    // Preserve the first active occurrence even for a legacy duplicate.
+    const index=new CompactStringIndex(this.concepts,this.activeCount);
+    for(let i=0;i<this.concepts.length;i++){
+      const concept=this.concepts[i];
+      if(this.active[i]&&!index.has(concept))index.set(concept,i);
+    }
+    return this.lookupIndex=index;
+  }
   lookup(concept){
-    const index=this.lookupIndex.get(concept);
+    const index=this.conceptIndex().get(concept);
     if(index===undefined)return null;
     return this.view(index);
   }
-  has(concept){return this.lookupIndex.has(concept);}
+  has(concept){return this.conceptIndex().has(concept);}
   anyConcept(concept){return this.concepts.some((id,i)=>(id||this.fallbackIds.get(i))===concept);}
   replace(index,entry){
     if(index>this.concepts.length)throw new Error('knowledge_archive_sparse_array');

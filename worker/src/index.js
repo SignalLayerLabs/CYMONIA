@@ -66,6 +66,8 @@ const ENCODED_SNAPSHOT_CHUNK_CODE_UNITS=1536*1024;
 const BINARY_SNAPSHOT_CHUNK_BYTES=1900*1024;
 const MAX_STAGED_SNAPSHOT_PARTS=64;
 const SNAPSHOT_PARTS_PER_TRANSACTION=4;
+const LARGE_SNAPSHOT_PARTS_PER_TRANSACTION=2;
+const LARGE_SNAPSHOT_PART_COUNT=24;
 const MAX_CATCHUP_WORLD_MINUTES=90;
 const ALARM_MAX_ADVANCE_WORLD_MINUTES=30;
 const MAX_OUTAGE_WORLD_MINUTES=360;
@@ -697,11 +699,13 @@ export class SovereignWorld {
     snapshotClock,
     publicSnapshot,
   }){
+    const largeSnapshot=this.lastSnapshotChunkCount>=LARGE_SNAPSHOT_PART_COUNT;
+    const partsPerTransaction=this.snapshotPartsPerTransaction();
     // Reserve enough headroom before staging: the exact chunk count is known
     // only after streaming, and an incomplete inactive slot still costs rows.
     const stagedBins=this.knowledgeArchive?.stagedBinCount()||0;
     if(!reserveWriteBudget(currentBudget,MAX_STAGED_SNAPSHOT_PARTS+
-      Math.ceil(MAX_STAGED_SNAPSHOT_PARTS/SNAPSHOT_PARTS_PER_TRANSACTION)+15+stagedBins*2).allowed){
+      Math.ceil(MAX_STAGED_SNAPSHOT_PARTS/partsPerTransaction)+15+stagedBins*2).allowed){
       return {persisted:false,reason:'write_budget_exhausted'};
     }
     const generation=nextSnapshotSlot(this.lastPersistedGeneration);
@@ -718,13 +722,13 @@ export class SovereignWorld {
       });
       return id;
     },()=>this.yieldRuntime());
-    this.knowledgeArchive?.releaseReadCaches();
+    this.knowledgeArchive?.releaseReadCaches({dropLookupIndexes:largeSnapshot});
     const slotBase=generation==='slot-b'?1_000_000:0;
     let chunkCount=0,stagedPartBatches=0;
     const stagedParts=[];
     const flushParts=()=>{
       if(!stagedParts.length)return;
-      // At most four 1,900 KiB binary parts, rather than the whole checkpoint.
+      // Stage fewer binary parts at a time when the canonical graph is large.
       // Their writes and one shared quota charge commit or roll back together.
       this.ctx.storage.transactionSync(()=>{
         const chargeDay=utcDay();
@@ -754,7 +758,7 @@ export class SovereignWorld {
         if(chunkCount>=MAX_STAGED_SNAPSHOT_PARTS)throw new Error('sovereign_snapshot_exceeds_staging_limit');
         // The active slot remains authoritative until final publication.
         stagedParts.push(part);chunkCount++;
-        if(stagedParts.length===SNAPSHOT_PARTS_PER_TRANSACTION)flushParts();
+        if(stagedParts.length===partsPerTransaction)flushParts();
       },
     });
     flushParts();
@@ -985,13 +989,17 @@ export class SovereignWorld {
 
     return canonical;
   }
+  snapshotPartsPerTransaction(){
+    return this.lastSnapshotChunkCount>=LARGE_SNAPSHOT_PART_COUNT
+      ?LARGE_SNAPSHOT_PARTS_PER_TRANSACTION:SNAPSHOT_PARTS_PER_TRANSACTION;
+  }
   checkpointIntervalWorldMinutes(){
     // Reserve 2k of the normal 40k allowance for recovery/retries. Chunk size
     // growth changes cadence without raising the persisted admission limit.
     const pending=(this.knowledgeArchive?.backingBytes||0)+3*(this.knowledgeArchive?.dirtyCodeUnits||0);
     const bins=Math.ceil(pending/(1024*1024));
     const chunks=this.lastSnapshotChunkCount||1;
-    const rows=7+2*bins+chunks+Math.ceil(chunks/SNAPSHOT_PARTS_PER_TRANSACTION)+
+    const rows=7+2*bins+chunks+Math.ceil(chunks/this.snapshotPartsPerTransaction())+
       estimateSnapshotRowWrites({chunkCount:0,sealDue:true,sealPruneRows:1});
     const minutesPerRealDay=86400000/REAL_MS_PER_WORLD_MINUTE;
     return Math.max(PERSIST_INTERVAL_WORLD_MINUTES,Math.ceil(minutesPerRealDay*rows/(SAFE_ROW_WRITE_BUDGET-2000)));

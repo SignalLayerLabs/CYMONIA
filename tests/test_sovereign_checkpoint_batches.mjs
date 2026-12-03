@@ -59,3 +59,23 @@ test('a failed staging batch rolls back its parts and charge while prior durable
   const {instance:restored}=await wake(storage);
   assert.equal(restored.world.runtime.batchProbe,undefined);
 });
+
+test('a large existing checkpoint bounds each new SQLite staging batch to two parts',async t=>{
+  const {storage,instance}=await fixture(t);
+  instance.lastSnapshotChunkCount=31;
+  const exec=storage.sql.exec,transaction=storage.transactionSync;
+  let partsInTransaction=0,largestBatch=0;
+  storage.transactionSync=callback=>{
+    partsInTransaction=0;
+    return transaction(callback);
+  };
+  storage.sql.exec=(query,...args)=>{
+    if(query.includes('INSERT INTO world_state_chunks_v2'))largestBatch=Math.max(largestBatch,++partsInTransaction);
+    return exec(query,...args);
+  };
+  const before=instance.readPersistenceBudget().rowsWritten;
+  const saved=await instance.persist({forceSeal:true});
+  assert.ok(saved.chunkCount>=5);
+  assert.equal(largestBatch,2);
+  assert.equal(instance.readPersistenceBudget().rowsWritten-before,saved.rowWrites);
+});
