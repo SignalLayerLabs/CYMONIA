@@ -84,3 +84,23 @@ test('large scalar index columns keep identical wire bytes with bounded serializ
   assert.ok(largestBatch>1&&largestBatch<=256);
   assert.ok(largestStringBatch>=10000&&largestStringBatch<=16384);
 });
+
+test('binary checkpoint output pauses until a staged part is released',async()=>{
+  const world={clock:{worldMinute:7},citizens:[],ledger:[],payload:randomBytes(48*1024).toString('base64')};
+  let entered,release;
+  const first=new Promise(resolve=>{entered=resolve;});
+  const barrier=new Promise(resolve=>{release=resolve;});
+  const parts=[];
+  const saving=encodeWorldSnapshotParts(world,{binaryParts:true,maxCodeUnits:1024,onPart:part=>{
+    parts.push(part);
+    if(parts.length===1){entered();return barrier;}
+  }});
+  await first;
+  await new Promise(resolve=>setImmediate(resolve));
+  const emittedWhileBlocked=parts.length;
+  release();
+  await saving;
+  assert.equal(emittedWhileBlocked,1,'encoding cannot queue new output while SQLite is flushing');
+  assert.ok(parts.length>2);
+  assert.deepEqual(await decodeWorldSnapshot(parts),world);
+});

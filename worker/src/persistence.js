@@ -218,9 +218,9 @@ export async function encodeWorldSnapshotParts(world,{
   const parts=[];
   let partCount=0;
   const emitPart=part=>{
-    if(onPart)onPart(part);
-    else parts.push(part);
     partCount++;
+    if(onPart)return onPart(part);
+    parts.push(part);
   };
   const state={value:`${SNAPSHOT_ENCODING}:`};
   let binaryBuffer=null,binaryLength=0;
@@ -240,7 +240,7 @@ export async function encodeWorldSnapshotParts(world,{
           const count=Math.min(limit-binaryLength,chunk.length-offset);
           binaryBuffer.set(chunk.subarray(offset,offset+count),binaryLength);
           binaryLength+=count;offset+=count;
-          if(binaryLength===limit){emitPart(binaryBuffer);binaryBuffer=null;binaryLength=0;}
+          if(binaryLength===limit){await emitPart(binaryBuffer);binaryBuffer=null;binaryLength=0;}
         }
         continue;
       }
@@ -265,7 +265,7 @@ export async function encodeWorldSnapshotParts(world,{
     writer?.releaseLock();
   }
 
-  if(binaryParts){if(binaryLength)emitPart(binaryBuffer.subarray(0,binaryLength));binaryBuffer=null;}
+  if(binaryParts){if(binaryLength)await emitPart(binaryBuffer.subarray(0,binaryLength));binaryBuffer=null;}
   else if(state.value||!partCount)emitPart(state.value);
   if(onProgress)await onProgress();
 

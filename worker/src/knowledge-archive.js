@@ -20,6 +20,13 @@ function restoreAbsentConcepts(concepts,indices=[]){
   for(const index of indices){if(!Number.isSafeInteger(index)||index<0||index>=concepts.length||concepts[index]!==null)
     throw new Error('knowledge_absent_concept_mask_invalid');concepts[index]=undefined;}
 }
+
+// Keep the wire arrays while materializing one typed page column at a time.
+// The same physical page can appear in many citizens' checkpoint directories.
+class CheckpointPageColumn {
+  constructor(values){this.values=values;}
+  toJSON(){return Array.from(this.values);}
+}
 // Keep the existing array interface while owning compact numeric storage.
 // Cold restore owns exactly its existing rows; append growth adds at most half
 // a column of spare capacity instead of duplicating all mature-world indices.
@@ -428,7 +435,7 @@ class ArchivedKnowledge {
     const pages=ids.map(id=>{const p=this.archive.pages.get(id);
       if(!p||p.bytes||p.binId==null)throw new Error('knowledge_checkpoint_unstaged');
       bins.add(p.binId);return {id,binId:p.binId,offset:p.offset,length:p.length,rawBytes:p.rawBytes,checksum:p.checksum,
-        ends:[...p.ends],endsChecksum:p.endsChecksum,activeBits:[...p.activeBits]};});
+        ends:new CheckpointPageColumn(p.ends),endsChecksum:p.endsChecksum,activeBits:new CheckpointPageColumn(p.activeBits)};});
     return {format:'knowledge-packed-v2',concepts:this.concepts,undefinedConcepts:undefinedConcepts(this.concepts),active:this.active,entities:this.entities,
       rows:this.rows,offsets:this.offsets,sourceCounts:this.sourceCounts,fallbackIds:[...this.fallbackIds],pages,
       bins:[...bins].map(id=>this.archive.bins.get(id))};
