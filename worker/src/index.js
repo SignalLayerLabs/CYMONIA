@@ -758,7 +758,12 @@ export class SovereignWorld {
         if(chunkCount>=MAX_STAGED_SNAPSHOT_PARTS)throw new Error('sovereign_snapshot_exceeds_staging_limit');
         // The active slot remains authoritative until final publication.
         stagedParts.push(part);chunkCount++;
-        if(stagedParts.length===partsPerTransaction)flushParts();
+        if(stagedParts.length===partsPerTransaction){
+          flushParts();
+          // A synchronous SQLite transaction can leave its writes buffered.
+          // Drain the large save's staged batch before gzip emits more parts.
+          if(largeSnapshot)return this.ctx.storage.sync?.();
+        }
       },
     });
     flushParts();

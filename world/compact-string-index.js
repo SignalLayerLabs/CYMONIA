@@ -9,8 +9,9 @@ function hash(value){
 }
 export class CompactStringIndex {
   constructor(entries,expectedSize=0){
-    this.entries=entries;this.table=new Uint32Array(16);this.size=0;this.used=0;this.other=new Map();
-    while(this.table.length*.65<expectedSize)this.table=new Uint32Array(this.table.length*2);
+    let capacity=16;
+    while(capacity*.65<expectedSize)capacity*=2;
+    this.entries=entries;this.table=new Uint32Array(capacity);this.size=0;this.used=0;this.other=new Map();
   }
   slot(key){
     const mask=this.table.length-1;let slot=hash(key)&mask,deleted=-1;
