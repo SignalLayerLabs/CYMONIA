@@ -194,3 +194,25 @@ test('cold recovery leaves historical evidence compressed and hydrates it only o
  assert.ok(Object.isFrozen(r.knowledge[0].provenance[0].evidence.position)||Object.isFrozen(r.knowledge[0].provenance[0].evidence));
  assert.ok(restored.evidencePool.stats().pooledEvidence>1,'accessed evidence must still enter the immutable runtime pool');
 });
+
+test('learning flushes never scan fragmented durable history during an NPC tick',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),[citizen,learner]=instance.world.citizens;
+  citizen.knowledge=entries().slice(0,400);
+  await instance.persist({forceSeal:true});
+  const archive=instance.knowledgeArchive;
+  for(let i=0;i<citizen.knowledge.length;i++)if(i%6)citizen.knowledge[i].confidence=.9;
+  archive.flush();
+  assert.ok([...archive.pageRefs].some(([id,count])=>archive.pages.get(id).binId&&count>0&&count<archive.pageCounts.get(id)/2));
+  archive.releaseReadCaches();
+  const reads=archive.pageReads;
+  learner.knowledge.push({concept:'new-lesson',active:true,confidence:.8,
+    provenance:[{kind:'observation',eventId:'new-proof',evidence:{detail:'x'.repeat(530000)}}]});
+  assert.equal(archive.dirtyCodeUnits,0,'exercise the synchronous dirty limit');
+  assert.equal(archive.pageReads,reads,'flushing new knowledge must not inflate old durable pages');
+  await instance.persist({forceSeal:true});
+  const {instance:restored}=await wake(storage);
+  assert.equal(restored.world.citizens[0].knowledge[0].provenance[0].eventId,'event:0');
+  assert.equal(restored.world.citizens[0].knowledge[1].confidence,.9);
+  assert.equal(restored.world.citizens[1].knowledge[0].provenance[0].eventId,'new-proof');
+});

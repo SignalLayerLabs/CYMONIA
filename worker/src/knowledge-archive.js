@@ -514,7 +514,15 @@ class ArchivedKnowledge {
     const units=JSON.stringify(entry).length;
     this.archive.dirtyCodeUnits+=units-(old?.units||0);
     this.dirty.set(index,{entry,units});this.indexEntry(index,entry);
-    if(this.archive.dirtyCodeUnits>=DIRTY_UNITS){this.archive.flush();this.archive.reclaim();}
+    if(this.archive.dirtyCodeUnits>=DIRTY_UNITS){
+      this.archive.flush();
+      // Durable partial pages cost no pending memory. Repacking them here
+      // would scan the entire archive and inflate old bins during learning.
+      // Unreferenced pages still leave the directory, and the checkpoint
+      // collector removes bins after both durable slots release them.
+      if(this.archive.sql)this.archive.releaseDeadPages();
+      else this.archive.reclaim();
+    }
   }
   change(index,path,key,value){
     // Clone only the changed record. Frozen evidence remains shared; its
