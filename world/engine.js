@@ -1,5 +1,6 @@
 import {compactOperationalState} from './operational-state.js';
 import {activeKnowledgeCount,recentKnowledge,knowledgeSnapshotValue} from './knowledge-storage.js';
+import {temporaryShelters} from './terrain.js';
 import {worldMinuteAt} from './clock.js';
 import {advanceEnvironment} from './environment.js';
 import {advanceBody,killCitizen,restoreHydration,restoreCalories} from './biology.js';
@@ -29,7 +30,7 @@ import {hasPhysicalPayload,physicalActionView} from './physical-actions.js';
 import {knownProcedure,rememberProcedure,recordProcedureOutcome,learnProcedure,teachProcedure,modifyProcedure,decayProcedureKnowledge,procedureSummary} from './procedures.js';
 
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
-function perceiveLocal(world,citizen,at,positions){const position=positions.get(citizen.id);const discoveries=[...perceiveResources(world,citizen,at,null,position),...perceiveStructures(world,citizen,at,null,position),...perceiveObjects(world,citizen,at,null,position)];if(discoveries.length)queueCognition(world,citizen,'discovery',.65,at,discoveries[0]);for(const other of world.citizens){if(other.id===citizen.id||!other.alive)continue;const otherPosition=positions.get(other.id);if(dist(position,otherPosition)>8)continue;recordSpatialObservation(citizen,other.id,otherPosition,at,'citizen');if(!knowsEntity(citizen,other.id)){citizen.knownEntityIds.push(other.id);queueCognition(world,citizen,'encounter',.5,at,other.id);recordMemory(citizen,{kind:'episodic',content:{encounter:other.id},source:{kind:'observation'},confidence:.9,salience:.45,worldMinute:at});}}}
+function perceiveLocal(world,citizen,at,positions,shelters){const position=positions.get(citizen.id);const discoveries=[...perceiveResources(world,citizen,at,null,position),...perceiveStructures(world,citizen,at,null,position,shelters),...perceiveObjects(world,citizen,at,null,position)];if(discoveries.length)queueCognition(world,citizen,'discovery',.65,at,discoveries[0]);for(const other of world.citizens){if(other.id===citizen.id||!other.alive)continue;const otherPosition=positions.get(other.id);if(dist(position,otherPosition)>8)continue;recordSpatialObservation(citizen,other.id,otherPosition,at,'citizen');if(!knowsEntity(citizen,other.id)){citizen.knownEntityIds.push(other.id);queueCognition(world,citizen,'encounter',.5,at,other.id);recordMemory(citizen,{kind:'episodic',content:{encounter:other.id},source:{kind:'observation'},confidence:.9,salience:.45,worldMinute:at});}}}
 function runReflex(world,citizen,at){
   if(!citizen.alive||citizen.currentActionId)return;
   let proposal;
@@ -121,7 +122,9 @@ function nextBoundary(world,cursor,target){let next=Math.min(target,cursor+30);f
 function stepSegment(world,from,to){
   advanceEnvironment(world,from,to);const delta=to-from;advanceDecomposition(world,delta,to);advanceLivingWorld(world,from,to);advanceDestructionState(world,to);decayProcedureKnowledge(world,from,to);
   const positions=new Map(world.citizens.map(c=>{const action=activeAction(world,c);return [c.id,action?.type==='MOVE'?positionAt(c,action,to):c.position];}));
-  for(const c of world.citizens){advanceBody(world,c,delta);advanceDisease(world,c,from,to);if(c.alive){const physicalPosition=positions.get(c.id);recordStructureUse(world,c,physicalPosition,delta,to);ageCognitionDebt(c,delta);decayMemories(c,to);perceiveLocal(world,c,to,positions);if(c.body.health<=0)killCitizen(world,c,'disease_or_biology',to);}}
+  // Exposure and perception share shelter candidates until actions mutate objects.
+  const shelters=temporaryShelters(world);
+  for(const c of world.citizens){advanceBody(world,c,delta,shelters);advanceDisease(world,c,from,to);if(c.alive){const physicalPosition=positions.get(c.id);recordStructureUse(world,c,physicalPosition,delta,to,shelters);ageCognitionDebt(c,delta);decayMemories(c,to);perceiveLocal(world,c,to,positions,shelters);if(c.body.health<=0)killCitizen(world,c,'disease_or_biology',to);}}
   advancePregnancies(world,to);world.clock.worldMinute=to;
   const completed=completeDueActions(world,to);
   for(const action of completed){

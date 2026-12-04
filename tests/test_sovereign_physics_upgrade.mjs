@@ -103,3 +103,15 @@ test('unrelated citizens detour around active construction sites',()=>{
   assert.ok(profile.path.length>=3);
   assert.ok(profile.path.some(p=>Math.abs(p.y-60)>1));
 });
+
+test('route sampling reuses shelter candidates in a dense world',()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),c=w.citizens[0],target={x:83,y:79};
+  c.position={x:72,y:79};
+  const expected=travelProfile(w,c,target);
+  let visited=0;
+  for(let i=0;i<1000;i++)w.objects.push({id:`loose:${i}`,get kind(){visited++;return 'gathered_material';},quantity:1,position:{x:80,y:79}});
+  assert.deepEqual(travelProfile(w,c,target),expected);
+  assert.equal(visited,1000,'non-obstacles should be filtered once per route, not once per sample');
+  w.objects.push({id:'new-shelter',kind:'temporary_shelter',quantity:1,position:{x:78,y:79}});
+  assert.ok(travelProfile(w,c,target).path.length>expected.path.length,'later routes must see newly placed shelters');
+});

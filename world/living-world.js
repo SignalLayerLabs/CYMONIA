@@ -203,11 +203,11 @@ export function nightPressure(world){
   const phase=Number(world?.environment?.dayPhase||0),sun=Math.sin((phase-.25)*TAU);
   return clamp((-sun+.05)/1.05,0,1);
 }
-export function recordStructureUse(world,citizen,position,deltaMinutes,at=world.clock?.worldMinute??0){
+export function recordStructureUse(world,citizen,position,deltaMinutes,at=world.clock?.worldMinute??0,shelters){
   if(!citizen?.alive||!position)return null;
   const structures=[
     ...(world.buildings||[]).filter(b=>b.position&&Number(b.condition??1)>0),
-    ...(world.objects||[]).filter(o=>o.kind==='temporary_shelter'&&o.quantity>0&&o.position)
+    ...(shelters??(world.objects||[]).filter(o=>o.kind==='temporary_shelter'&&o.quantity>0)).filter(o=>o.position)
   ];
   let nearest=null,distance=Infinity;
   for(const structure of structures){
