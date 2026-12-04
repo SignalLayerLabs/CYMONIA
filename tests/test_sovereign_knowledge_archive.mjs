@@ -216,3 +216,18 @@ test('learning flushes never scan fragmented durable history during an NPC tick'
   assert.equal(restored.world.citizens[0].knowledge[1].confidence,.9);
   assert.equal(restored.world.citizens[1].knowledge[0].provenance[0].eventId,'new-proof');
 });
+
+test('cold recovery releases duplicate page concepts and still validates exported records',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),citizen=instance.world.citizens[0],expected=entries().slice(0,800);
+  citizen.knowledge=expected;
+  await instance.persist({forceSeal:true});
+  const {instance:restored}=await wake(storage),archive=restored.knowledgeArchive;
+  assert.ok(archive.pages.size>0);
+  assert.ok([...archive.pages.values()].every(page=>page.concepts==null),
+    'the same concept column should not live in both a citizen and its physical pages');
+  const saved=await import('../worker/src/persistence.js');
+  const encoded=await saved.encodeWorldSnapshotParts(restored.world);
+  const exported=await saved.decodeWorldSnapshot(encoded.parts);
+  assert.deepEqual(exported.citizens[0].knowledge,expected);
+});

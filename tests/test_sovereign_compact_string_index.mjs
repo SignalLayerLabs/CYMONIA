@@ -34,3 +34,22 @@ test('compact entity membership stays private and indexes append and replacement
   a.knownEntityIds=['entity:other'];assert.equal(knowsEntity(a,'entity:5'),false);assert.equal(knowsEntity(a,'entity:other'),true);
   a.knownEntityIds.length=0;assert.equal(knowsEntity(a,'entity:other'),false);
 });
+
+test('lookup directories use narrow slots and widen without losing high positions',()=>{
+  const entries=['first','deleted'];
+  const index=new CompactStringIndex(entries);
+  index.set('first',0).set('deleted',1);
+  assert.equal(index.table.BYTES_PER_ELEMENT,2);
+  index.delete('deleted');
+  entries[65533]='highest narrow';
+  index.set('highest narrow',65533);
+  assert.equal(index.get('highest narrow'),65533);
+  assert.equal(index.table.BYTES_PER_ELEMENT,2);
+  entries[65534]='requires wide';
+  index.set('requires wide',65534);
+  assert.equal(index.table.BYTES_PER_ELEMENT,4);
+  assert.equal(index.get('requires wide'),65534);
+  assert.equal(index.get('highest narrow'),65533);
+  assert.equal(index.get('first'),0);
+  assert.equal(index.has('deleted'),false);
+});

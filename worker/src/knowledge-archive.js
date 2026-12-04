@@ -168,6 +168,9 @@ export class KnowledgeArchive {
       batchBytes+=size;
     }
     if(batch.length)await verifyBatch();
+    // The duplicate concept columns only check aliasing during cold restore.
+    // Keep the canonical citizen columns and the verified immutable page data.
+    for(const page of this.pages.values())if(page.concepts)page.concepts=null;
   }
   referencedBins(){return [...new Set([...this.pages.values()].filter(p=>p.binId!=null).map(p=>p.binId))];}
   stagedBinCount(){
@@ -230,7 +233,7 @@ export class KnowledgeArchive {
     if(cached){this.serializedCache.delete(id);this.serializedCache.set(id,text);}
     else{text=this.pageText(id);this.pageReads++;}
     const ends=page.ends;
-    if(hash32(ends.join(','))!==page.endsChecksum||ends.length!==page.concepts.length||page.activeBits.length!==Math.ceil(ends.length/8)||
+    if(hash32(ends.join(','))!==page.endsChecksum||page.activeBits.length!==Math.ceil(ends.length/8)||
       !ends.length||ends[ends.length-1]!==text.length-1||text[0]!=='['||text.at(-1)!==']')throw new Error('knowledge_page_offsets_invalid');
     let start=1;
     for(const end of ends){if(end<=start||end>=text.length)throw new Error('knowledge_page_offsets_invalid');start=end+1;}
@@ -267,12 +270,12 @@ export class KnowledgeArchive {
     const id=this.nextPageId++;
     const ends=new Uint32Array(records.length),activeBits=new Uint8Array(Math.ceil(records.length/8));
     let end=1;
-    const concepts=handles.map(({store,index},offset)=>{
+    for(let offset=0;offset<handles.length;offset++){
+      const {store,index}=handles[offset];
       end+=records[offset].length;ends[offset]=end;end++;
       if(store.active[index])activeBits[offset>>3]|=1<<(offset&7);
-      return store.concepts[index];
-    });
-    this.pages.set(id,{bytes,rawBytes:input.byteLength,checksum:hash32(text),ends,endsChecksum:hash32(ends.join(',')),concepts,activeBits});
+    }
+    this.pages.set(id,{bytes,rawBytes:input.byteLength,checksum:hash32(text),ends,endsChecksum:hash32(ends.join(',')),activeBits});
     this.backingBytes+=bytes.byteLength;
     this.pageRefs.set(id,handles.length);
     this.pageCounts.set(id,handles.length);
@@ -352,12 +355,14 @@ export class KnowledgeArchive {
     store.active=indexColumn(saved.active,true);
     store.fallbackIds=new Map(saved.fallbackIds.map(([index,id])=>[index,this.internIndexString(id)]));
     for(let i=0;i<n;i++){
-      const page=this.pages.get(store.rows[i]),offset=store.offsets[i];
-      if(!page||!Number.isInteger(offset)||offset<0||offset>=page.ends.length||legacy&&legacyPages.get(store.rows[i])[offset]!==store.concepts[i]||
+      const rowId=store.rows[i],page=this.pages.get(rowId),offset=store.offsets[i];
+      if(!page||!Number.isInteger(offset)||offset<0||offset>=page.ends.length||legacy&&legacyPages.get(rowId)[offset]!==store.concepts[i]||
         Boolean(page.activeBits[offset>>3]&(1<<(offset&7)))!==store.active[i]||!Number.isSafeInteger(store.sourceCounts[i])||store.sourceCounts[i]<0)throw new Error('knowledge_index_record_mismatch');
-      if(this.pageRefs.get(store.rows[i])&&Object.hasOwn(page.concepts,offset)&&page.concepts[offset]!==store.concepts[i])throw new Error('knowledge_index_record_mismatch');
-      page.concepts[offset]=store.concepts[i];
-      this.pageRefs.set(store.rows[i],this.pageRefs.get(store.rows[i])+1);
+      if(page.concepts){
+        if(Object.hasOwn(page.concepts,offset)&&page.concepts[offset]!==store.concepts[i])throw new Error('knowledge_index_record_mismatch');
+        page.concepts[offset]=store.concepts[i];
+      }else if(this.readPage(rowId)[offset]?.concept!==store.concepts[i])throw new Error('knowledge_index_record_mismatch');
+      this.pageRefs.set(rowId,this.pageRefs.get(rowId)+1);
       store.sourceCount+=store.sourceCounts[i];if(store.active[i]){store.activeCount++;
         if(lookupIndex&&!lookupIndex.has(store.concepts[i]))lookupIndex.set(store.concepts[i],i);}
     }
@@ -590,9 +595,11 @@ class ArchivedKnowledge {
         for(const i of indexes){
           const offset=this.offsets[i],end=page.ends[offset],begin=offset?page.ends[offset-1]+1:1;
           const active=Boolean(page.activeBits[offset>>3]&(1<<(offset&7)));
-          if(page.concepts[offset]!==this.concepts[i]||active!==this.active[i])throw new Error('knowledge_page_record_mismatch');
           // V8 slices otherwise pin every inflated page touched by a sparse window.
-          strings[i-start]=ownedString(text.slice(begin,end));
+          const record=ownedString(text.slice(begin,end)),entry=JSON.parse(record);
+          if(!entry||entry.concept!==this.concepts[i]||active!==this.active[i]||active!==(entry.active!==false))
+            throw new Error('knowledge_page_record_mismatch');
+          strings[i-start]=record;
         }
       }
       yield* strings;start=end;
