@@ -70,7 +70,7 @@ function isSmallJsonRecord(value){
 function* worldJsonRecords(value,ancestors=new Set(),key='',packedKnowledge=false,indexDictionary=null){
   const archive=knowledgeStorage(value);
   if(archive&&packedKnowledge){
-    const saved=archive.checkpointValue();
+    const saved=archive.checkpointValue(indexDictionary?.archiveDirectory);
     yield* worldJsonRecords(indexDictionary?encodeKnowledgeIndex(saved,indexDictionary):saved,ancestors,key,false);return;
   }
   if(indexDictionary&&value&&typeof value==='object'&&indexDictionary.knownArrays.has(value)){
@@ -175,6 +175,7 @@ export async function encodeWorldSnapshotParts(world,{
   }
 
   const indexDictionary=packedKnowledge==='shared-indices-v1'?checkpointIndexDictionary(world):null;
+  if(indexDictionary)indexDictionary.archiveDirectory={pages:new Set(),bins:new Set()};
   if(indexDictionary&&Object.hasOwn(snapshot,'checkpointIndexStrings'))throw new Error('knowledge_index_dictionary_collision');
   if(publicSnapshot&&Object.hasOwn(snapshot,'checkpointPublicSnapshot'))throw new Error('knowledge_public_checkpoint_collision');
   const wireSnapshot={...(indexDictionary?{checkpointIndexStrings:checkpointIndexHeader(indexDictionary)}:{}),
@@ -188,7 +189,11 @@ export async function encodeWorldSnapshotParts(world,{
       // The dictionary belongs to this encoder. Release its lookup table as
       // soon as input is consumed, before gzip flush and final SQLite staging.
       indexDictionary?.positions.clear();
-      if(indexDictionary)indexDictionary.strings.length=0;
+      if(indexDictionary){
+        indexDictionary.strings.length=0;
+        indexDictionary.archiveDirectory.pages.clear();
+        indexDictionary.archiveDirectory.bins.clear();
+      }
     }
   };
   let input=recordByteStream(records());

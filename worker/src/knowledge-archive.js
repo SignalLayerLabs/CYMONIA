@@ -429,13 +429,27 @@ class ArchivedKnowledge {
       }
     }),store);
   }
-  checkpointValue(){
+  checkpointValue(directory){
     if(this.dirty.size)throw new Error('knowledge_checkpoint_unflushed');
-    const ids=[...new Set(this.rows)],bins=new Set();
-    const pages=ids.map(id=>{const p=this.archive.pages.get(id);
+    if(directory){
+      if(directory.archive&&directory.archive!==this.archive)throw new Error('knowledge_checkpoint_archive_mismatch');
+      directory.archive=this.archive;
+    }
+    const ids=new Set(this.rows),bins=new Set(),pages=[];
+    // Restore walks citizens in wire order and already shares bin and page
+    // maps. Write immutable descriptors with their first referencing citizen.
+    for(const id of ids){
+      if(directory?.pages.has(id))continue;
+      const p=this.archive.pages.get(id);
       if(!p||p.bytes||p.binId==null)throw new Error('knowledge_checkpoint_unstaged');
-      bins.add(p.binId);return {id,binId:p.binId,offset:p.offset,length:p.length,rawBytes:p.rawBytes,checksum:p.checksum,
-        ends:new CheckpointPageColumn(p.ends),endsChecksum:p.endsChecksum,activeBits:new CheckpointPageColumn(p.activeBits)};});
+      if(!directory?.bins.has(p.binId)){
+        bins.add(p.binId);
+        directory?.bins.add(p.binId);
+      }
+      pages.push({id,binId:p.binId,offset:p.offset,length:p.length,rawBytes:p.rawBytes,checksum:p.checksum,
+        ends:new CheckpointPageColumn(p.ends),endsChecksum:p.endsChecksum,activeBits:new CheckpointPageColumn(p.activeBits)});
+      directory?.pages.add(id);
+    }
     return {format:'knowledge-packed-v2',concepts:this.concepts,undefinedConcepts:undefinedConcepts(this.concepts),active:this.active,entities:this.entities,
       rows:this.rows,offsets:this.offsets,sourceCounts:this.sourceCounts,fallbackIds:[...this.fallbackIds],pages,
       bins:[...bins].map(id=>this.archive.bins.get(id))};

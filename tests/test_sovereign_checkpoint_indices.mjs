@@ -100,3 +100,25 @@ test('shared index seals cover the exact wire bytes and ordinary exports keep co
   assert.ok(Array.isArray(exported.citizens[0].knowledge));
   assert.equal(exported.citizens[0].knowledge.at(-1).provenance[0].eventId,'private:0:19');
 });
+
+test('canonical checkpoints write a shared physical page and bin only once',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),[a,b]=instance.world.citizens;
+  for(const [citizen,prefix] of [[a,'a'],[b,'b']]){
+    citizen.knowledge.push({concept:`shared-page:${prefix}`,active:true,confidence:.75,provenance:[{kind:'observation',eventId:`source:${prefix}`} ]});
+  }
+  await instance.persist({forceSeal:true});
+  const meta=storage.sql.exec('SELECT generation,chunk_count FROM world_state_manifest')[0];
+  const encoded=await packed(instance.world),wire=JSON.parse(await decodeSnapshot(encoded.parts.join('')));
+  const [first,second]=wire.citizens.map(c=>c.knowledge);
+  assert.equal(first.rows[0],second.rows[0],'test requires a page shared by two citizens');
+  assert.equal(first.pages.length,1);
+  assert.equal(second.pages.length,0,'page directory must not be copied per citizen');
+  assert.equal(first.bins.length,1);
+  assert.equal(second.bins.length,0,'bin descriptors must not be copied per citizen');
+  const decoded=await decodeWorldSnapshot(instance.storedSnapshotParts(meta.generation,meta.chunk_count));
+  assert.equal(decoded.citizens[1].knowledge.pages.length,0);
+  const {instance:restored}=await wake(storage);
+  assert.equal(restored.world.citizens[0].knowledge[0].provenance[0].eventId,'source:a');
+  assert.equal(restored.world.citizens[1].knowledge[0].provenance[0].eventId,'source:b');
+});
