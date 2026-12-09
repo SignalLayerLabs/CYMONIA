@@ -128,7 +128,7 @@ function actionFor(world,citizen,step,target){
   if(step.type==='DESTROY'||step.type==='DISMANTLE')return {...base,targetId:target.id,payload:{effortMinutes:45}};
   return null;
 }
-export function programProposal(world,citizen,at=world.clock.worldMinute){
+export function availableProgram(world,citizen,at=world.clock.worldMinute){
   for(const program of ensurePrograms(citizen)){
     if(program.enabled===false)continue;
     if(program.lastRunWorldMinute!==null&&Number(at)-Number(program.lastRunWorldMinute)<program.cooldownMinutes)continue;
@@ -145,11 +145,23 @@ export function programProposal(world,citizen,at=world.clock.worldMinute){
       if(actions.length>=6)break;
     }
     if(!actions.length)continue;
-    program.lastRunWorldMinute=Number(at)||0;program.runCount=Math.min(100000,Number(program.runCount||0)+1);
-    appendEvent(world,'PROGRAM_TRIGGERED',citizen.id,{programId:program.id,runCount:program.runCount,actionTypes:actions.map(a=>a.type)},[],at);
-    return {source:'self-program',affordanceFamily:'program-run',concepts:[],actions};
+    return {source:'self-program',affordanceFamily:'program-run',programId:program.id,concepts:[],actions};
   }
   return null;
+}
+export function recordProgramRun(world,citizen,proposal,at){
+  const program=citizen.programs?.find(item=>item.id===proposal.programId);
+  if(!program)return;
+  program.lastRunWorldMinute=Number(at)||0;
+  program.runCount=Math.min(100000,Number(program.runCount||0)+1);
+  appendEvent(world,'PROGRAM_TRIGGERED',citizen.id,{programId:program.id,runCount:program.runCount,
+    actionTypes:proposal.actions.map(action=>action.type)},[],at);
+}
+
+export function programProposal(world,citizen,at=world.clock.worldMinute){
+  const proposal=availableProgram(world,citizen,at);
+  if(proposal)recordProgramRun(world,citizen,proposal,at);
+  return proposal;
 }
 export function maybeLearnRoutineFromExperience(world,citizen,family,at=world.clock.worldMinute){
   const outcomes=citizen?.cognition?.local?.outcomes||{},o=outcomes[family];

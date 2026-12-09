@@ -9,13 +9,14 @@ export function knowsEntity(citizen,entityId){
   if(!Array.isArray(entries))return false;
   let index=entityIndexes.get(entries);
   if(!index||entries.length<index.length){
-    index={length:0,ids:new CompactStringIndex([],entries.length)};
+    index={length:0,ids:new CompactStringIndex(entries,entries.length)};
     entityIndexes.set(entries,index);
   }
   // Canonical entity lists are append-only. Replaced snapshot arrays and
-  // truncated lists rebuild automatically; new IDs are indexed once.
+  // truncated lists rebuild automatically; buckets refer to the canonical
+  // array so mature Citizens do not keep a second copy of all their IDs.
   for(let i=index.length;i<entries.length;i++){
-    const id=entries[i];index.ids.entries.push(id);index.ids.set(id,i);
+    index.ids.set(entries[i],i);
   }
   index.length=entries.length;
   return index.ids.has(entityId);

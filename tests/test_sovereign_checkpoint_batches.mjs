@@ -60,9 +60,9 @@ test('a failed staging batch rolls back its parts and charge while prior durable
   assert.equal(restored.world.runtime.batchProbe,undefined);
 });
 
-test('a large existing checkpoint bounds each new SQLite staging batch to two parts',async t=>{
+test('a compressed production-size checkpoint bounds each new SQLite staging batch to two parts',async t=>{
   const {storage,instance}=await fixture(t);
-  instance.lastSnapshotChunkCount=31;
+  instance.lastSnapshotChunkCount=18;
   const exec=storage.sql.exec,transaction=storage.transactionSync;
   let partsInTransaction=0,largestBatch=0;
   storage.transactionSync=callback=>{

@@ -1,3 +1,5 @@
+import {ensureNeuralBrain} from './neural-brain.js';
+
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,Number(value)||0));
 const AFFORDANCE_COOLDOWN_MINUTES=Object.freeze({
   gather:60,
@@ -26,6 +28,7 @@ function trimOldest(record,limit,lastMinuteKey='lastWorldMinute'){
 
 export function ensureCognitionState(citizen,at=0){
   citizen.cognition??={lastReflectionMinute:null,pending:true,reason:'migration'};
+  ensureNeuralBrain(citizen);
   const existing=citizen.cognition.local||{};
   citizen.cognition.local={
     lastLocalChoiceMinute:existing.lastLocalChoiceMinute??null,
@@ -72,8 +75,7 @@ export function recordAffordanceOutcome(citizen,family,result={},at=0){
 }
 
 export function outcomeModifier(citizen,family,at=0){
-  const state=ensureCognitionState(citizen,at);
-  const outcome=state.outcomes[String(family||'unknown')];
+  const outcome=citizen.cognition?.local?.outcomes?.[String(family||'unknown')];
   if(!outcome)return 0;
   const elapsed=Math.max(0,(Number(at)||0)-Number(outcome.lastWorldMinute||0));
   return clamp(Number(outcome.utility)||0,-1,1)*Math.exp(-elapsed/4320);

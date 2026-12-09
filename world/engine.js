@@ -19,7 +19,8 @@ import {shareBelief} from './beliefs.js';
 import {makeCommitment,makeClaim,maybeFormOrganization,updateRelationship} from './society.js';
 import {runExperiment,applyConstructionWork,beginEmpiricalConstruction} from './artifacts.js';
 import {transferObject,transformMaterials,objectMass,advanceDecomposition} from './materials.js';
-import {ageCognitionDebt,recordAffordanceOutcome} from './cognition-state.js';
+import {ageCognitionDebt,ensureCognitionState,recordAffordanceOutcome} from './cognition-state.js';
+import {settleNeuralDecision} from './neural-brain.js';
 import {recordStrategyOutcome} from './strategy.js';
 import {queueCognition} from './cognition-queue.js';
 import {advanceLivingWorld,constructionNeedStillOpen,constructionPhase,publicLivingWorld,recordHarvest,recordSpatialObservation,recordStructureUse,reputationSummary,structureUseSummary} from './living-world.js';
@@ -137,6 +138,7 @@ function stepSegment(world,from,to){
       const event=appendEvent(world,'ACTION_RESOLUTION_FAILED',action.actorId,{actionId:action.id,type:action.type,reason:failureReason},[action.id],action.endsWorldMinute);
       if(citizen?.alive){
         if(plan)plan.status='failed';
+        settleNeuralDecision(citizen,plan,false);
         if(plan?.affordanceFamily)recordAffordanceOutcome(citizen,plan.affordanceFamily,{ok:false,reason:failureReason},action.endsWorldMinute);
         recordStrategyOutcome(world,citizen,{ok:false,family:plan?.affordanceFamily||action.type.toLowerCase()},action.endsWorldMinute);
         recordMemory(citizen,{kind:'episodic',content:{actionFailure:{actionId:action.id,type:action.type,reason:failureReason}},source:{kind:'physical_outcome',eventId:event.id},confidence:1,salience:.75,worldMinute:action.endsWorldMinute});
@@ -144,6 +146,7 @@ function stepSegment(world,from,to){
       }
     }
     if(resolved&&citizen?.alive&&!continuePlan(world,citizen,action,action.endsWorldMinute)){
+      settleNeuralDecision(citizen,plan,true);
       if(plan?.affordanceFamily){recordAffordanceOutcome(citizen,plan.affordanceFamily,{ok:true},action.endsWorldMinute);maybeLearnRoutineFromExperience(world,citizen,plan.affordanceFamily,action.endsWorldMinute);}
       recordStrategyOutcome(world,citizen,{ok:true,family:plan?.affordanceFamily||action.type.toLowerCase()},action.endsWorldMinute);
       queueCognition(world,citizen,'plan_completed',.42,action.endsWorldMinute,action.id);
@@ -169,7 +172,7 @@ export function advanceWorldTo(world,nowMs=Date.now(),{maxSegments=Infinity}={})
   }
   return world;
 }
-export function createHumanAvatar(world,{externalId,displayName=null,massKg=70},at=world.clock.worldMinute){if(world.citizens.some(c=>c.externalId===externalId))return world.citizens.find(c=>c.externalId===externalId);if(world.reserves.observerEmbodimentKg<massKg)throw new Error('embodiment_reserve_depleted');world.reserves.observerEmbodimentKg-=massKg;const id=stableId('human',externalId),genome={metabolism:1,immuneResilience:1,physicalCapacity:1,sensorySensitivity:1,fertility:.75,lifespanYears:82,temperamentBias:0};const c={id,kind:'HUMAN_LINKED',selfName:null,observerDisplayName:displayName,externalId,birthWorldMinute:at,deathWorldMinute:null,alive:true,position:{x:50,y:50},genome,body:{massKg,hydration:92,calories:92,sleepPressure:5,temperatureC:36.6,health:100,injuries:[],diseases:[],fertility:.75,pregnancy:null,reproductiveRole:'non_gestating',ageMinutes:25*525600,alive:true},psychology:{curiosity:.6,riskTolerance:.5,socialDrive:.6,aggression:.2,empathy:.6,noveltySeeking:.6,stress:0,fear:0,attachment:.2,confidence:.5},knowledge:[],memories:[],knownEntityIds:[id],skills:{},language:{primitiveSignals:['attention','danger','need','point','accept','reject'],lexicon:{},heard:{},grammarPatterns:{}},relationships:{},beliefs:[],possessions:[],goals:[],activeGoal:null,plans:[],currentActionId:null,commitments:[],programs:[],cognition:{lastReflectionMinute:null,pending:true,reason:'arrival'}};world.citizens.push(c);const event=appendEvent(world,'HUMAN_AVATAR_EMBODIED',c.id,{massKg,source:'OBSERVER_EMBODIMENT_RESERVE'},[],at);queueCognition(world,c,'arrival',.95,at,event.id);return c;}
+export function createHumanAvatar(world,{externalId,displayName=null,massKg=70},at=world.clock.worldMinute){if(world.citizens.some(c=>c.externalId===externalId))return world.citizens.find(c=>c.externalId===externalId);if(world.reserves.observerEmbodimentKg<massKg)throw new Error('embodiment_reserve_depleted');world.reserves.observerEmbodimentKg-=massKg;const id=stableId('human',externalId),genome={metabolism:1,immuneResilience:1,physicalCapacity:1,sensorySensitivity:1,fertility:.75,lifespanYears:82,temperamentBias:0};const c={id,kind:'HUMAN_LINKED',selfName:null,observerDisplayName:displayName,externalId,birthWorldMinute:at,deathWorldMinute:null,alive:true,position:{x:50,y:50},genome,body:{massKg,hydration:92,calories:92,sleepPressure:5,temperatureC:36.6,health:100,injuries:[],diseases:[],fertility:.75,pregnancy:null,reproductiveRole:'non_gestating',ageMinutes:25*525600,alive:true},psychology:{curiosity:.6,riskTolerance:.5,socialDrive:.6,aggression:.2,empathy:.6,noveltySeeking:.6,stress:0,fear:0,attachment:.2,confidence:.5},knowledge:[],memories:[],knownEntityIds:[id],skills:{},language:{primitiveSignals:['attention','danger','need','point','accept','reject'],lexicon:{},heard:{},grammarPatterns:{}},relationships:{},beliefs:[],possessions:[],goals:[],activeGoal:null,plans:[],currentActionId:null,commitments:[],programs:[],cognition:{lastReflectionMinute:null,pending:true,reason:'arrival'}};ensureCognitionState(c,at);world.citizens.push(c);const event=appendEvent(world,'HUMAN_AVATAR_EMBODIED',c.id,{massKg,source:'OBSERVER_EMBODIMENT_RESERVE'},[],at);queueCognition(world,c,'arrival',.95,at,event.id);return c;}
 export function submitHumanIntent(world,citizenId,intent,at=world.clock.worldMinute){const c=world.citizens.find(x=>x.id===citizenId&&x.kind==='HUMAN_LINKED');if(!c||!c.alive)throw new Error('human_avatar_unavailable');world.privateHumanIntents[c.id]={intent:String(intent||'').slice(0,2000),worldMinute:at};const event=appendEvent(world,'EXTERNAL_DIRECTION_RECEIVED',c.id,{hasDirection:true},[],at);queueCognition(world,c,'human_direction',1,at,event.id);return {citizenId:c.id,queued:true};}
 export function acceptCognitiveProposal(world,citizenId,proposal,at=world.clock.worldMinute){const c=world.citizens.find(x=>x.id===citizenId);if(!c||!c.alive)throw new Error('citizen_unavailable');const v=validateCognitiveProposal(world,c,proposal);if(!v.ok)throw new Error(v.reason);appendEvent(world,'COGNITIVE_PLAN_ACCEPTED',c.id,{conceptIds:proposal.concepts||[],actionTypes:(proposal.actions||[]).map(x=>x.type),contextKnowledgeCount:activeKnowledgeCount(c)},[],at);return applyAcceptedPlan(world,c,proposal,at);}
 const PUBLIC_OBSERVER_LIMITS=Object.freeze({
