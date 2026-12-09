@@ -938,6 +938,13 @@ export class SovereignWorld {
     const worldId=this.world.worldId;
     const snapshotClock={...this.world.clock};
     let publicSnapshot=this.durablePublicSnapshot;
+    if(this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT){
+      // Projection reads bounded public details from the archive while the
+      // canonical graph is still resident. Discard disposable simulation
+      // caches before this phase, then clear the projection caches in staging.
+      this.knowledgeArchive?.releaseReadCaches({dropLookupIndexes:true});
+    }
+    console.log('CYMONIA_PUBLIC_CHECKPOINT_BEGIN',JSON.stringify({worldMinute}));
     try{
       // Prepare under the writer lock, but publish only with the canonical
       // manifest. Failure retains the prior durable view and cannot stop physics.
@@ -946,6 +953,7 @@ export class SovereignWorld {
       console.error('CYMONIA_PUBLIC_SNAPSHOT_REFRESH_FAILED',String(error?.message||error).slice(0,300));
     }
 
+    console.log('CYMONIA_PUBLIC_CHECKPOINT_READY',JSON.stringify({worldMinute}));
     const canonical=await this.writeCanonicalSnapshot({
       forceSeal,
       due,
@@ -1019,12 +1027,17 @@ export class SovereignWorld {
   async tick(maxCatchup=MAX_CATCHUP_WORLD_MINUTES,maxOutage=MAX_OUTAGE_WORLD_MINUTES,{maxSegments=Infinity,deferCheckpoint=false}={}){
     return this.mutateWorld(async()=>{
       if(Date.now()<this.persistenceDeferredUntilRealMs)return;
+      const useAmbientWorkersAI=this.env?.AUTONOMOUS_WORKERS_AI!=='false';
+      const hasHumanDirection=()=>this.world.cognitionQueue?.some(item=>item.reason==='human_direction');
       // Separate phases bound the work per handler. Only an incoming request
       // renews the platform's cumulative CPU window; alarms alone do not.
       if(deferCheckpoint&&this.pendingCheckpoint){
         // AI decisions share the planned save, rather than forcing a full
         // mature-world checkpoint after every short simulation boundary.
-        if(!this.pendingForceSeal)await this.processCognition(1);
+        if(!this.pendingForceSeal){
+          if(useAmbientWorkersAI)await this.processCognition(1);
+          else if(hasHumanDirection())await this.processCognition(1,{reason:'human_direction'});
+        }
         await this.persist({forceSeal:Boolean(this.pendingForceSeal)});
         this.pendingCheckpoint=false;this.pendingForceSeal=false;
         this.pendingTrimmedMemories=0;
@@ -1068,7 +1081,11 @@ export class SovereignWorld {
         this.checkpointIntervalWorldMinutes();
 
       const forceSeal=Boolean(progress.recovered||progress.trimmedMemories);
-      const cognitionChanged=!deferCheckpoint&&!forceSeal&&await this.processCognition(1);
+      let cognitionChanged=false;
+      if(!deferCheckpoint&&!forceSeal){
+        if(useAmbientWorkersAI)cognitionChanged=await this.processCognition(1);
+        else if(hasHumanDirection())cognitionChanged=await this.processCognition(1,{reason:'human_direction'});
+      }
       if(forceSeal||checkpointDue||cognitionChanged){
         if(deferCheckpoint){
           this.pendingCheckpoint=true;
@@ -1191,7 +1208,7 @@ export class SovereignWorld {
     }
     return !runtime.lastTickError;
   }
-  async processCognition(limit){
+  async processCognition(limit,{reason=null}={}){
     if(!this.env.AI?.run)return false;
     const budget=ensureNeuronBudget(this.world),model=this.env.BRAIN_MODEL||MODEL,config=resolveNeuronConfig(this.env,model);
     if(Date.now()-Number(budget.lastFailureRealMs||0)<AI_RETRY_COOLDOWN_MS)return false;
@@ -1203,7 +1220,7 @@ export class SovereignWorld {
     let used=0,exhaustedReason=phases.length?null:'neuron_hard_budget_exhausted';
     for(const phase of phases){
       if(used>=limit)break;
-      const item=takeCognitionCandidate(this.world,this.world.clock.worldMinute,phase);
+      const item=takeCognitionCandidate(this.world,this.world.clock.worldMinute,phase,reason);
       if(!item)continue;
       const c=this.world.citizens.find(x=>x.id===item.citizenId&&x.alive);
       if(!c)continue;

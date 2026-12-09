@@ -11,6 +11,7 @@ binding = "AI"
 [vars]
 HUMAN_SYSTEM_REPAIR_ID = "2026-10-30-github-survival-recovery"
 SYSTEM_REPAIR_ID = "2026-10-30-survival-deterioration"
+AUTONOMOUS_WORKERS_AI = "false"
 BRAIN_MODEL = "@cf/zai-org/glm-4.7-flash"
 
 [[durable_objects.bindings]]
