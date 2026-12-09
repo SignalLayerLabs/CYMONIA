@@ -139,8 +139,8 @@ function allowed(entry,phase){
   return false;
 }
 
-export function takeCognitionCandidate(world,at=world.clock?.worldMinute??0,allowedTier='standard'){
-  const entry=rankCognitionQueue(world,at).find(item=>allowed(item,allowedTier));
+export function takeCognitionCandidate(world,at=world.clock?.worldMinute??0,allowedTier='standard',reason=null){
+  const entry=rankCognitionQueue(world,at).find(item=>allowed(item,allowedTier)&&(!reason||item.reason===reason));
   if(!entry)return null;
   const index=world.cognitionQueue.indexOf(entry);
   if(index>=0)world.cognitionQueue.splice(index,1);

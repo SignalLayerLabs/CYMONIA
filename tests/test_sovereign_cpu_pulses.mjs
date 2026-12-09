@@ -190,3 +190,13 @@ test('successful cognition shares a planned checkpoint instead of forcing a save
   assert.equal(saved[0].minute,minute);assert.equal(instance.world.clock.worldMinute,minute);
   assert.equal(instance.pendingCheckpoint,false);
 });
+
+test('local-only autonomy saves a scheduled checkpoint without invoking the external strategist',async t=>{
+  const {instance,saved}=pulseRuntime(t);
+  instance.env.AUTONOMOUS_WORKERS_AI='false';
+  instance.pendingCheckpoint=true;
+  instance.processCognition=async()=>{throw new Error('external strategist must not run');};
+  await instance.tick(30,360,{maxSegments:1,deferCheckpoint:true});
+  assert.equal(saved.length,1);
+  assert.equal(instance.pendingCheckpoint,false);
+});
