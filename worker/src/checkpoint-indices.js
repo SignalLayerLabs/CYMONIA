@@ -15,12 +15,18 @@ export function checkpointIndexDictionary(world){
   };
   for(const citizen of world.citizens||[]){
     const store=knowledgeStorage(citizen.knowledge);if(!store)continue;
-    for(const value of store.concepts)add(value);
-    for(const value of store.entities){if(Array.isArray(value))for(const id of value)add(id);else add(value);}
-    for(const id of store.fallbackIds.values())add(id);
-    if(Array.isArray(citizen.knownEntityIds)){
-      knownArrays.add(citizen.knownEntityIds);for(const id of citizen.knownEntityIds)add(id);
+    const known=Array.isArray(citizen.knownEntityIds)?citizen.knownEntityIds:null;
+    if(known)knownArrays.add(known);
+    // Still register which arrays to encode, but do not walk millions of
+    // strings after the shared dictionary has already filled.
+    if(strings.length>=MAX_STRINGS)continue;
+    for(const value of store.concepts){if(strings.length>=MAX_STRINGS)break;add(value);}
+    for(const value of store.entities){
+      if(strings.length>=MAX_STRINGS)break;
+      if(Array.isArray(value))for(const id of value)add(id);else add(value);
     }
+    if(strings.length<MAX_STRINGS)for(const id of store.fallbackIds.values())add(id);
+    if(known&&strings.length<MAX_STRINGS)for(const id of known)add(id);
   }
   return {strings,positions,knownArrays};
 }

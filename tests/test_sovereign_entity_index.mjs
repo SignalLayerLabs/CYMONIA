@@ -16,9 +16,11 @@ test('repeated perception of known objects does not rescan every known entity',(
     if(typeof key==='string'&&/^\d+$/.test(key))reads++;
     return Reflect.get(target,key,receiver);
   }});
+  assert.equal(epistemics.knowsEntity(citizen,ids.at(-1)),true);
+  reads=0;
   for(let at=1;at<=3;at++)assert.deepEqual(perceiveObjects(world,citizen,at),[]);
   assert.equal(citizen.knowledge.length,500);
-  assert.ok(reads<=ids.length+10,`quadratic known-entity reads: ${reads}`);
+  assert.ok(reads<ids.length/4,`known-entity hot lookups scanned too many IDs: ${reads}`);
 });
 
 test('known-entity index handles appended IDs, replaced arrays and truncation',()=>{

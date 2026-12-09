@@ -9,6 +9,8 @@ import {constructionDemand,nightPressure,rememberedCrowding,structureUseSummary}
 import {grievancePressure,strongestGrievance} from './destruction.js';
 import {activeConcepts,knowledgeForEntity as storedKnowledgeForEntity} from './knowledge-storage.js';
 import {procedureProposal} from './procedures.js';
+import {availableProgram} from './programming.js';
+import {neuralActivations,neuralPreference,neuralScratch} from './neural-brain.js';
 
 const clamp01=value=>Math.max(0,Math.min(1,Number(value)||0));
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -390,10 +392,16 @@ export function enumerateAffordances(world,citizen,at=world.clock.worldMinute){
   return candidates;
 }
 
-export function scoreAffordance(world,citizen,candidate,at=world.clock.worldMinute){
-  const state=ensureCognitionState(citizen,at),psychology=citizen.psychology||{},rel=relation(citizen,candidate.targetId);
-  const persistent=activeStrategy(citizen,at,world),legacy=citizen.activeGoal?.kind==='strategy-v1'||citizen.activeGoal?.source==='personal-procedure'?null:citizen.activeGoal;
-  const desired=new Set(persistent?.actionBias||legacy?.actionTypes||[]),actions=candidate.proposal.actions||[];
+function scoringContext(world,citizen,at){
+  const state=ensureCognitionState(citizen,at);
+  const persistent=activeStrategy(citizen,at,world);
+  const legacy=citizen.activeGoal?.kind==='strategy-v1'||citizen.activeGoal?.source==='personal-procedure'?null:citizen.activeGoal;
+  return {state,persistent,desired:new Set(persistent?.actionBias||legacy?.actionTypes||[]),activation:neuralScratch()};
+}
+
+function scoreCandidate(citizen,candidate,at,{state,persistent,desired,activation}){
+  const psychology=citizen.psychology||{},rel=relation(citizen,candidate.targetId);
+  const actions=candidate.proposal.actions||[];
   const actionAligned=actions.some(action=>desired.has(action.type));
   const partnerAligned=Boolean(persistent?.partnerIds?.includes(candidate.targetId));
   const conceptAligned=Boolean(persistent?.focus&&(candidate.proposal.concepts||[]).includes(persistent.focus));
@@ -404,7 +412,9 @@ export function scoreAffordance(world,citizen,candidate,at=world.clock.worldMinu
   const familyCooldown=Number(state.cooldowns?.[`family:${candidate.family}`]?.untilWorldMinute||0)>at;
   const cooldown=candidateCooldown||familyCooldown?1:0;
   const relationValue=Math.max(clamp01(candidate.relationship),clamp01((Number(rel.trust)||0)+(Number(rel.familiarity)||0))/2);
+  neuralActivations(citizen,candidate,strategy,relationValue,activation);
   return Number(candidate.utility||0)
+    +neuralPreference(citizen.cognition.brain,activation)
     +AFFORDANCE_WEIGHTS.strategy*strategy
     +AFFORDANCE_WEIGHTS.curiosity*clamp01(psychology.curiosity)*clamp01(candidate.knowledgeGap||candidate.novelty)
     +AFFORDANCE_WEIGHTS.social*clamp01(psychology.socialDrive)*clamp01(candidate.social)
@@ -418,15 +428,31 @@ export function scoreAffordance(world,citizen,candidate,at=world.clock.worldMinu
     +AFFORDANCE_WEIGHTS.outcome*outcomeModifier(citizen,candidate.family,at);
 }
 
+export function scoreAffordance(world,citizen,candidate,at=world.clock.worldMinute){
+  return scoreCandidate(citizen,candidate,at,scoringContext(world,citizen,at));
+}
+
 function stableCandidateOrder(world,citizen,a,b,at){
   const left=hash32(`${world.seed}|${citizen.id}|${Math.floor(at/10)}|${a.key}`),right=hash32(`${world.seed}|${citizen.id}|${Math.floor(at/10)}|${b.key}`);
   return left-right||a.key.localeCompare(b.key);
 }
 
-export function chooseAffordance(world,citizen,at=world.clock.worldMinute){
+export function chooseAffordance(world,citizen,at=world.clock.worldMinute,{includeProgram=false,accept=null}={}){
   const candidates=enumerateAffordances(world,citizen,at);
   if(!candidates.length)return null;
-  const selected=candidates.map(candidate=>({...candidate,score:scoreAffordance(world,citizen,candidate,at)})).sort((a,b)=>b.score-a.score||stableCandidateOrder(world,citizen,a,b,at))[0];
-  ensureCognitionState(citizen,at).lastLocalChoiceMinute=at;
-  return selected.proposal;
+  const routine=includeProgram?availableProgram(world,citizen,at):null;
+  if(routine){
+    const action=routine.actions.at(-1),utilities={CARE:.34,REST:.1,OBSERVE:.08};
+    candidates.push({family:'program-run',key:`program:${routine.programId}`,targetId:action.targetId,
+      utility:utilities[action.type]??.36,effort:clamp01(routine.actions.reduce((sum,item)=>sum+item.durationMinutes,0)/180),
+      social:['CARE','COMMUNICATE','TRANSFER'].includes(action.type)?1:0,proposal:routine});
+  }
+  const context=scoringContext(world,citizen,at);
+  for(const candidate of candidates)candidate.score=scoreCandidate(citizen,candidate,at,context);
+  candidates.sort((a,b)=>b.score-a.score||stableCandidateOrder(world,citizen,a,b,at));
+  const selected=accept?candidates.find(candidate=>accept(candidate.proposal)):candidates[0];
+  if(!selected)return null;
+  scoreCandidate(citizen,selected,at,context);
+  context.state.lastLocalChoiceMinute=at;
+  return {...selected.proposal,neuralActivation:Array.from(context.activation)};
 }

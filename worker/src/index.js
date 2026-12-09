@@ -67,6 +67,10 @@ const BINARY_SNAPSHOT_CHUNK_BYTES=1900*1024;
 const MAX_STAGED_SNAPSHOT_PARTS=64;
 const SNAPSHOT_PARTS_PER_TRANSACTION=4;
 const LARGE_SNAPSHOT_PARTS_PER_TRANSACTION=2;
+// Compression can shrink the on-disk part count without shrinking the
+// resident world. Use the small-batch path before staging the 18-part saves
+// observed with over two million live knowledge entries.
+const RESIDENT_CACHE_RELEASE_PART_COUNT=16;
 const LARGE_SNAPSHOT_PART_COUNT=24;
 const MAX_CATCHUP_WORLD_MINUTES=90;
 const ALARM_MAX_ADVANCE_WORLD_MINUTES=30;
@@ -699,8 +703,8 @@ export class SovereignWorld {
     snapshotClock,
     publicSnapshot,
   }){
-    const largeSnapshot=this.lastSnapshotChunkCount>=LARGE_SNAPSHOT_PART_COUNT;
-    const partsPerTransaction=this.snapshotPartsPerTransaction();
+    const releaseResidentCaches=this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT;
+    const partsPerTransaction=this.snapshotPartsPerTransaction(forceSeal);
     // Reserve enough headroom before staging: the exact chunk count is known
     // only after streaming, and an incomplete inactive slot still costs rows.
     const stagedBins=this.knowledgeArchive?.stagedBinCount()||0;
@@ -722,7 +726,7 @@ export class SovereignWorld {
       });
       return id;
     },()=>this.yieldRuntime());
-    this.knowledgeArchive?.releaseReadCaches({dropLookupIndexes:largeSnapshot});
+    this.knowledgeArchive?.releaseReadCaches({dropLookupIndexes:releaseResidentCaches});
     const slotBase=generation==='slot-b'?1_000_000:0;
     let chunkCount=0,stagedPartBatches=0;
     const stagedParts=[];
@@ -762,7 +766,7 @@ export class SovereignWorld {
           flushParts();
           // A synchronous SQLite transaction can leave its writes buffered.
           // Drain the large save's staged batch before gzip emits more parts.
-          if(largeSnapshot)return this.ctx.storage.sync?.();
+          if(releaseResidentCaches)return this.ctx.storage.sync?.();
         }
       },
     });
@@ -994,8 +998,11 @@ export class SovereignWorld {
 
     return canonical;
   }
-  snapshotPartsPerTransaction(){
-    return this.lastSnapshotChunkCount>=LARGE_SNAPSHOT_PART_COUNT
+  snapshotPartsPerTransaction(forceSeal=false){
+    // Recovery seals can use smaller batches before settling back to the
+    // row-budgeted regular cadence.
+    const threshold=forceSeal?RESIDENT_CACHE_RELEASE_PART_COUNT:LARGE_SNAPSHOT_PART_COUNT;
+    return this.lastSnapshotChunkCount>=threshold
       ?LARGE_SNAPSHOT_PARTS_PER_TRANSACTION:SNAPSHOT_PARTS_PER_TRANSACTION;
   }
   checkpointIntervalWorldMinutes(){
