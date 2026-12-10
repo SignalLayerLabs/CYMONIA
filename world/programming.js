@@ -1,11 +1,12 @@
 import {appendEvent} from './ledger.js';
 import {stableId} from './rng.js';
 import {strongestGrievance} from './destruction.js';
+import {knows,knowsEntity} from './epistemics.js';
 import {validatePhysicalOperations} from './physical-operations.js';
 
-const ALLOWED_STEPS=new Set(['OBSERVE','REST','GATHER','CARE','COMMUNICATE','TRANSFER','EXPERIMENT','PICKUP','DROP','REPAIR','DISMANTLE','DESTROY']);
-const ALLOWED_SELECTORS=new Set(['self','nearest_known_resource','nearest_known_structure','nearest_damaged_structure','nearest_known_citizen','grievance_actor','loose_known_object','held_object']);
-const ALLOWED_TRIGGERS=new Set(['always','resource_known','high_sleep','low_hydration','low_calories','rain','damaged_structure','grievance','loose_object','near_citizen']);
+const ALLOWED_STEPS=new Set(['OBSERVE','REST','GATHER','CARE','COMMUNICATE','TRANSFER','EXPERIMENT','PICKUP','DROP','REPAIR','DISMANTLE','DESTROY','BUILD']);
+const ALLOWED_SELECTORS=new Set(['self','nearest_known_resource','nearest_known_structure','nearest_damaged_structure','nearest_known_citizen','grievance_actor','loose_known_object','held_object','known_project']);
+const ALLOWED_TRIGGERS=new Set(['always','resource_known','high_sleep','low_hydration','low_calories','rain','damaged_structure','grievance','loose_object','near_citizen','open_project','known_structure','held_material']);
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,Number(v)||0));
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 
@@ -32,6 +33,7 @@ export function sanitizeProgramSpec(raw={}){
     cooldownMinutes:Math.round(clamp(raw.cooldownMinutes||120,30,1440)),
     steps:(Array.isArray(raw.steps)?raw.steps:[]).slice(0,6).map(cleanStep),
     sourceFamily:raw.sourceFamily?String(raw.sourceFamily).slice(0,32):null,
+    ...(raw.sourcePlanId?{sourcePlanId:String(raw.sourcePlanId).slice(0,128)}:{})
   };
 }
 export function validateProgramSpec(spec){
@@ -52,10 +54,10 @@ export function createCitizenProgram(world,citizen,raw,at=world.clock.worldMinut
   const program={id:stableId('program',citizen.id,programs.length,at,spec.name),...spec,source,enabled:true,createdWorldMinute:at,lastRunWorldMinute:null,runCount:0};
   programs.push(program);
   if(programs.length>16)programs.splice(0,programs.length-16);
-  appendEvent(world,'PROGRAM_CREATED',citizen.id,{programId:program.id,name:program.name,trigger:program.trigger,stepTypes:program.steps.map(s=>s.type),source},[],at);
+  appendEvent(world,'PROGRAM_CREATED',citizen.id,{programId:program.id,name:program.name,trigger:program.trigger,stepTypes:program.steps.map(s=>s.type),source,sourcePlanId:program.sourcePlanId},[],at);
   return program;
 }
-function known(citizen,id){return (citizen.knownEntityIds||[]).includes(id);}
+const known=knowsEntity;
 function nearest(items,citizen,posOf=x=>x.position){
   return items.filter(Boolean).sort((a,b)=>dist(citizen.position,posOf(a))-dist(citizen.position,posOf(b)))[0]||null;
 }
@@ -70,6 +72,11 @@ function resolveSelector(world,citizen,step,at){
       .filter(x=>x.position&&known(citizen,x.id)&&Number(x.condition??1)>0);
     if(step.selector==='nearest_damaged_structure')xs=xs.filter(x=>Number(x.condition??1)<.82);
     const x=nearest(xs,citizen);return x?{id:x.id,position:x.position,entity:x}:null;
+  }
+  if(step.selector==='known_project'){
+    const project=nearest((world.projects||[]).filter(p=>p.status==='construction'&&p.site&&
+      (p.initiatorId===citizen.id||known(citizen,p.id))),citizen,p=>p.site);
+    return project?{id:project.id,position:project.site,entity:project}:null;
   }
   if(step.selector==='nearest_known_citizen'){
     const xs=(world.citizens||[]).filter(c=>c.alive&&c.id!==citizen.id&&known(citizen,c.id));
@@ -92,6 +99,10 @@ function resolveSelector(world,citizen,step,at){
 function triggerMatches(world,citizen,program,at){
   const kind=program.trigger?.kind||'always',t=clamp(program.trigger?.threshold??.5,0,1);
   if(kind==='always')return true;
+  if(kind==='open_project')return (world.projects||[]).some(p=>p.status==='construction'&&
+    (p.initiatorId===citizen.id||known(citizen,p.id)));
+  if(kind==='known_structure')return (world.buildings||[]).some(b=>b.condition>0&&known(citizen,b.id));
+  if(kind==='held_material')return (world.objects||[]).some(o=>o.holderId===citizen.id&&o.quantity>0&&!o.reservedProjectId);
   if(kind==='high_sleep')return Number(citizen.body.sleepPressure||0)>=55+t*40;
   if(kind==='low_hydration')return Number(citizen.body.hydration||100)<=55-t*35;
   if(kind==='low_calories')return Number(citizen.body.calories||100)<=55-t*35;
@@ -111,6 +122,11 @@ function actionFor(world,citizen,step,target){
     return held?{...base,payload:{objectId:held.id}}:null;
   }
   if(!target)return null;
+  if(step.type==='BUILD'){
+    const concepts=(world.designs.find(d=>d.id===target.entity.designId)?.concepts||[]).filter(concept=>knows(citizen,concept));
+    return concepts.length?{...base,targetId:target.id,concepts,purpose:'construct',durationMinutes:30,
+      payload:{projectId:target.id,workMinutes:30}}:null;
+  }
   if(step.type==='GATHER')return {...base,targetId:target.id,payload:{quantity:1}};
   if(step.type==='PICKUP')return {...base,targetId:target.id};
   if(step.type==='COMMUNICATE')return {...base,targetId:target.id,payload:{primitiveSignal:step.signal||'attention'}};
@@ -128,8 +144,10 @@ function actionFor(world,citizen,step,target){
   if(step.type==='DESTROY'||step.type==='DISMANTLE')return {...base,targetId:target.id,payload:{effortMinutes:45}};
   return null;
 }
-export function availableProgram(world,citizen,at=world.clock.worldMinute){
-  for(const program of ensurePrograms(citizen)){
+export function* availablePrograms(world,citizen,at=world.clock.worldMinute,offset=0){
+  const programs=ensurePrograms(citizen);
+  for(let i=0;i<programs.length;i++){
+    const program=programs[(i+offset)%programs.length];
     if(program.enabled===false)continue;
     if(program.lastRunWorldMinute!==null&&Number(at)-Number(program.lastRunWorldMinute)<program.cooldownMinutes)continue;
     if(!triggerMatches(world,citizen,program,at))continue;
@@ -145,9 +163,12 @@ export function availableProgram(world,citizen,at=world.clock.worldMinute){
       if(actions.length>=6)break;
     }
     if(!actions.length)continue;
-    return {source:'self-program',affordanceFamily:'program-run',programId:program.id,concepts:[],actions};
+    const reuseValue=program.source==='citizen-authored'?.14-.08*Number(program.failedRuns||0):0;
+    yield {source:'self-program',affordanceFamily:'program-run',programId:program.id,concepts:[],actions,reuseValue};
   }
-  return null;
+}
+export function availableProgram(world,citizen,at=world.clock.worldMinute){
+  return availablePrograms(world,citizen,at).next().value??null;
 }
 export function recordProgramRun(world,citizen,proposal,at){
   const program=citizen.programs?.find(item=>item.id===proposal.programId);
@@ -179,6 +200,72 @@ export function maybeLearnRoutineFromExperience(world,citizen,family,at=world.cl
   const spec=templates[family];
   return spec?createCitizenProgram(world,citizen,{...spec,sourceFamily:family},at,'learned-routine'):null;
 }
+const PROGRAM_PATTERNS={
+  GATHER:['nearest_known_resource','resource_known'],
+  PICKUP:['loose_known_object','loose_object'],
+  REPAIR:['nearest_damaged_structure','damaged_structure'],
+  DISMANTLE:['nearest_damaged_structure','damaged_structure'],
+  DESTROY:['nearest_known_structure','known_structure'],
+  BUILD:['known_project','open_project'],
+  EXPERIMENT:['held_object','held_material'],
+  COMMUNICATE:['nearest_known_citizen','near_citizen'],
+  CARE:['nearest_known_citizen','near_citizen'],
+  REST:['self','high_sleep'],
+};
+
+function programFromPlan(world,citizen,plan){
+  if(!plan||plan.status!=='completed'||!plan.affordanceFamily||plan.affordanceFamily==='program-run')return null;
+  const steps=[];
+  let trigger;
+  for(const action of plan.actions||[]){
+    const pattern=PROGRAM_PATTERNS[action.type];
+    if(!pattern)continue;
+    // Reuse a tested physical operation sequence, not an arbitrary payload.
+    if(action.type==='EXPERIMENT'&&!action.payload?.operations)continue;
+    if(['DESTROY','DISMANTLE'].includes(action.type)&&!world.buildings.some(b=>b.id===action.targetId))continue;
+    const [selector,kind]=pattern;
+    trigger??={kind,threshold:.5};
+    const deposit=action.type==='GATHER'?world.resourceDeposits.find(d=>d.id===action.targetId):null;
+    steps.push({type:action.type,selector,resourceType:deposit?.type,operations:action.payload?.operations,
+      signal:action.payload?.primitiveSignal});
+    if(steps.length===3)break;
+  }
+  if(!steps.length)return null;
+  if(steps.every(step=>step.type!=='REST')&&(citizen.plans||[]).slice(-12).some(other=>other.status==='completed'&&
+    other.actions?.at(-1)?.type==='REST'))steps.push({type:'REST',selector:'self'});
+  const family=`authored:${plan.affordanceFamily}`;
+  const previous=ensurePrograms(citizen).find(program=>program.enabled!==false&&program.sourceFamily===family);
+  if(previous&&(Number(previous.failedRuns||0)<2||previous.sourcePlanId===plan.id||
+    JSON.stringify(previous.steps)===JSON.stringify(steps.map(cleanStep))))return null;
+  const failures=citizen.cognition?.local?.outcomes?.[plan.affordanceFamily]?.failures||0;
+  return {name:`${steps[0].type.toLowerCase()} procedure`,sourceFamily:family,sourcePlanId:plan.id,steps,trigger,
+    cooldownMinutes:Math.min(360,90+Number(failures)*15)};
+}
+
+export function programAuthorshipSource(world,citizen){
+  const plans=citizen.plans||[];
+  for(let i=plans.length-1;i>=Math.max(0,plans.length-12);i--){
+    if(programFromPlan(world,citizen,plans[i]))return plans[i];
+  }
+  return null;
+}
+
+export function authorProgram(world,citizen,planId,at){
+  const source=(citizen.plans||[]).find(plan=>plan.id===planId);
+  const spec=programFromPlan(world,citizen,source);
+  if(!spec)throw new Error('program_source_unavailable');
+  const previous=citizen.programs.find(program=>program.enabled!==false&&program.sourceFamily===spec.sourceFamily);
+  if(previous)previous.enabled=false;
+  try{return createCitizenProgram(world,citizen,spec,at,'citizen-authored');}
+  catch(error){if(previous)previous.enabled=true;throw error;}
+}
+
+export function recordProgramOutcome(citizen,plan,ok){
+  if(!plan?.programId)return;
+  const program=citizen.programs?.find(item=>item.id===plan.programId);
+  if(program)program.failedRuns=ok?0:Math.min(3,Number(program.failedRuns||0)+1);
+}
+
 export function programSummary(citizen){
   return (citizen.programs||[]).slice(-16).map(p=>({id:p.id,name:p.name,trigger:p.trigger,stepTypes:p.steps.map(s=>s.type),enabled:p.enabled!==false,runCount:Number(p.runCount||0),source:p.source,createdWorldMinute:p.createdWorldMinute,lastRunWorldMinute:p.lastRunWorldMinute}));
 }

@@ -1,6 +1,6 @@
 import {temporaryShelters} from './terrain.js';
 import {stableId} from './rng.js';
-import {learn,knows,knowsEntity} from './epistemics.js';
+import {learn,knows,knowsEntity,remembersEntity} from './epistemics.js';
 import {appendEvent} from './ledger.js';
 import {localVisibilityRadius,recordSpatialObservation} from './living-world.js';
 
@@ -48,12 +48,25 @@ export function perceiveResources(world,citizen,at=world.clock.worldMinute,radiu
 export function perceiveStructures(world,citizen,at=world.clock.worldMinute,radius=null,position=citizen.position,shelters=temporaryShelters(world)){const learned=[],senseRadius=radius??localVisibilityRadius(world,12);const entities=[...(world.buildings||[]),...shelters,...(world.projects||[]).filter(p=>p.status==='construction'&&p.site).map(p=>({...p,kind:'construction_site',position:p.site,protection:{thermal:0,precipitation:0}}))];for(const entity of entities){if(!entity.position||Math.hypot(position.x-entity.position.x,position.y-entity.position.y)>senseRadius)continue;recordSpatialObservation(citizen,entity.id,entity.position,at,entity.kind==='construction_site'?'project':'structure');const concept=structureConceptId(entity);if(!knows(citizen,concept)){const evidence={entityId:entity.id,position:{...entity.position},appearance:entity.kind==='construction_site'?'active material construction site':'bounded physical cover',thermalProtection:Number(entity.properties?.thermalProtection??entity.protection?.thermal??.5),precipitationProtection:Number(entity.properties?.precipitationProtection??entity.protection?.precipitation??.5)};const ev=appendEvent(world,'OBSERVATION',citizen.id,{concept,entityId:entity.id,sensory:evidence},[],at);learn(citizen,concept,{kind:'observation',eventId:ev.id,entityId:entity.id,evidence},.85,at);learned.push(concept);}if(!knowsEntity(citizen,entity.id))citizen.knownEntityIds.push(entity.id);}return learned;}
 
 export function objectConceptId(object){return conceptId('kobject',object);}
-export function perceiveObjects(world,citizen,at=world.clock.worldMinute,radius=null,position=citizen.position){
+// A deliberate interaction can consolidate an object seen in passing. The
+// rotating spatial memory keeps looking useful without indexing every object
+// that happened to pass within sight of every citizen.
+export function observeObject(world,citizen,object,at=world.clock.worldMinute){
+  const concept=objectConceptId(object);
+  if(!remembersEntity(citizen,object.id))citizen.knownEntityIds.push(object.id);
+  if(knows(citizen,concept))return null;
+  const material=SENSORY[object.material]||{appearance:`loose ${object.material||object.kind||'matter'}`,touch:'unknown'};
+  const evidence={...material,entityId:object.id,position:{...object.position},kind:object.kind,condition:Number(object.condition??1)};
+  const event=appendEvent(world,'OBSERVATION',citizen.id,{concept,entityId:object.id,sensory:evidence},[],at);
+  learn(citizen,concept,{kind:'observation',eventId:event.id,entityId:object.id,evidence},.82,at);
+  return concept;
+}
+
+export function perceiveObjects(world,citizen,at=world.clock.worldMinute,radius=null,position=citizen.position,{passive=false}={}){
   const learned=[],senseRadius=radius??localVisibilityRadius(world,12);
   const objects=world.objects||[],count=objects.length;
   if(!count)return learned;
-  // Finite sensory attention bounds dense and sparse scenes alike. Persisted
-  // rotation gives later objects a turn rather than always selecting a prefix.
+  // Persisted rotation shares finite sensory attention across the scene.
   let cursor=Number.isSafeInteger(citizen.objectAttentionCursor)&&citizen.objectAttentionCursor>=0
     ?citizen.objectAttentionCursor%count:0,observed=0;
   for(let scanned=0;scanned<Math.min(count,256)&&observed<32;scanned++){
@@ -62,14 +75,10 @@ export function perceiveObjects(world,citizen,at=world.clock.worldMinute,radius=
     if(Math.hypot(position.x-object.position.x,position.y-object.position.y)>senseRadius)continue;
     observed++;
     recordSpatialObservation(citizen,object.id,object.position,at,'object');
-    const concept=objectConceptId(object);
-    if(!knows(citizen,concept)){
-      const material=SENSORY[object.material]||{appearance:`loose ${object.material||object.kind||'matter'}`,touch:'unknown'};
-      const evidence={...material,entityId:object.id,position:{...object.position},kind:object.kind,condition:Number(object.condition??1)};
-      const ev=appendEvent(world,'OBSERVATION',citizen.id,{concept,entityId:object.id,sensory:evidence},[],at);
-      learn(citizen,concept,{kind:'observation',eventId:ev.id,entityId:object.id,evidence},.82,at);learned.push(concept);
+    if(!passive){
+      const concept=observeObject(world,citizen,object,at);
+      if(concept)learned.push(concept);
     }
-    if(!knowsEntity(citizen,object.id))citizen.knownEntityIds.push(object.id);
   }
   citizen.objectAttentionCursor=cursor;
   return learned;

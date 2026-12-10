@@ -347,7 +347,7 @@ test('legacy private memories are bounded before a mature world tick allocates n
   const citizen=world.citizens[0];
   citizen.memories=Array.from({length:1500},(_,i)=>({id:`m:${i}`,salience:.9,confidence:1,source:{kind:'observation',eventId:`e:${i}`}}));
   advanceWorldBounded(world,0,30,360);
-  assert.equal(citizen.memories.length,512);
-  assert.equal(citizen.memories[0].id,'m:988');
+  assert.equal(citizen.memories.length,128);
+  assert.equal(citizen.memories[0].id,'m:1372');
   assert.equal(citizen.memories.at(-1).source.eventId,'e:1499');
 });

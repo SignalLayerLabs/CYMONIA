@@ -4,7 +4,7 @@ import {knowledgeStorage} from './knowledge-storage.js';
 import {CompactStringIndex} from './compact-string-index.js';
 const knowledgeIndexes=new WeakMap();
 const entityIndexes=new WeakMap();
-export function knowsEntity(citizen,entityId){
+export function remembersEntity(citizen,entityId){
   const entries=citizen.knownEntityIds;
   if(!Array.isArray(entries))return false;
   let index=entityIndexes.get(entries);
@@ -20,6 +20,10 @@ export function knowsEntity(citizen,entityId){
   }
   index.length=entries.length;
   return index.ids.has(entityId);
+}
+export function knowsEntity(citizen,entityId){
+  const observed=citizen.spatialMemory?.entities;
+  return (observed&&Object.hasOwn(observed,entityId)&&observed[entityId]?.kind==='object')||remembersEntity(citizen,entityId);
 }
 export function knowledgeEntry(citizen,concept){
   if(concept!==concept)return null;

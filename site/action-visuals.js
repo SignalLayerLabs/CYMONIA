@@ -1,8 +1,9 @@
-export const ACTION_TYPES_VISUAL=Object.freeze(["MOVE", "OBSERVE", "REST", "SLEEP", "EAT", "DRINK", "GATHER", "CARRY", "CUT", "DIG", "HEAT", "COOL", "MIX", "ASSEMBLE", "BUILD", "CARE", "TEACH", "COMMUNICATE", "EXPERIMENT", "ATTACK", "DEFEND", "TRANSFER", "PROMISE", "CLAIM", "REPRODUCE", "DESTROY", "DISMANTLE", "REPAIR", "PICKUP", "DROP"]);
+export const ACTION_TYPES_VISUAL=Object.freeze(["MOVE", "OBSERVE", "REST", "SLEEP", "EAT", "DRINK", "GATHER", "CARRY", "CUT", "DIG", "HEAT", "COOL", "MIX", "ASSEMBLE", "BUILD", "CARE", "TEACH", "COMMUNICATE", "EXPERIMENT", "ATTACK", "DEFEND", "TRANSFER", "PROMISE", "CLAIM", "REPRODUCE", "DESTROY", "DISMANTLE", "REPAIR", "PICKUP", "DROP", "PROGRAM"]);
 export function actionImageURL(type){
   const key=String(type||'').toUpperCase();
   if(!ACTION_TYPES_VISUAL.includes(key))return null;
-  return new URL(`./assets/action-icons/${key.toLowerCase()}.svg`,import.meta.url).href;
+  const icon=key==='PROGRAM'?'experiment':key.toLowerCase();
+  return new URL(`./assets/action-icons/${icon}.svg`,import.meta.url).href;
 }
 export function actionImageHTML(type,{className='action-image',alt=true}={}){
   const url=actionImageURL(type);if(!url)return '';

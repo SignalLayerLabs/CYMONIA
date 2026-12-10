@@ -22,6 +22,17 @@ export function activeConcepts(citizen){
   const store=knowledgeStorage(citizen.knowledge);
   return store?store.activeConcepts():citizen.knowledge.filter(k=>k.active!==false).map(k=>k.concept);
 }
+export function attendedConcepts(citizen,offset,limit){
+  const store=knowledgeStorage(citizen.knowledge);
+  if(store)return store.attendedConcepts(offset,limit);
+  const entries=citizen.knowledge,concepts=[];
+  const start=entries.length>limit?offset%entries.length:0;
+  for(let i=0;i<Math.min(entries.length,limit*3)&&concepts.length<limit;i++){
+    const entry=entries[(start+i)%entries.length];
+    if(entry?.active!==false&&entry?.concept)concepts.push(entry.concept);
+  }
+  return concepts;
+}
 export function knowledgeForEntity(citizen,entityId){
   const store=knowledgeStorage(citizen.knowledge);
   return store?store.forEntity(entityId):citizen.knowledge.filter(k=>k.active!==false&&

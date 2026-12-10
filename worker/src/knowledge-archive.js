@@ -653,6 +653,19 @@ class ArchivedKnowledge {
     for(let i=0;i<this.concepts.length;i++)if(this.active[i])active.push(this.concepts.at(i));
     return active;
   }
+  attendedConcepts(offset,limit){
+    const size=this.concepts.length,concepts=[];
+    const start=size>limit?offset%size:0;
+    const readActive=columnStorage.get(this.active).read;
+    for(let i=0;i<Math.min(size,limit*3)&&concepts.length<limit;i++){
+      const index=(start+i)%size;
+      if(readActive(index)){
+        const concept=this.concepts.at(index);
+        if(concept)concepts.push(concept);
+      }
+    }
+    return concepts;
+  }
   forEntity(id){
     const cacheable=typeof id==='string'&&id.length<=256;
     const cached=cacheable?this.entityCache.get(id):null,indices=cached?[...cached.indices]:[];

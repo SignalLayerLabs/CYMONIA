@@ -14,8 +14,8 @@ import {recordMemory} from '../world/memory.js';
 test('new private memories keep a bounded recent window with provenance',()=>{
   const citizen={id:'memory-cap',memories:[]};
   for(let minute=0;minute<520;minute++)recordMemory(citizen,{content:{minute},source:{kind:'observation',eventId:`e:${minute}`},worldMinute:minute});
-  assert.equal(citizen.memories.length,512);
-  assert.equal(citizen.memories[0].createdWorldMinute,8);
+  assert.equal(citizen.memories.length,128);
+  assert.equal(citizen.memories[0].createdWorldMinute,392);
   assert.equal(citizen.memories.at(-1).source.eventId,'e:519');
 });
 
@@ -25,13 +25,13 @@ test('a legacy oversized memory snapshot is compacted and remains bounded after 
   instance.world.citizens[0].memories=Array.from({length:1500},(_,i)=>({id:`legacy:${i}`,kind:'episodic',content:{i},source:{kind:'observation',eventId:`e:${i}`},confidence:1,salience:.9,createdWorldMinute:i,lastRecalledWorldMinute:i}));
   await instance.persist({forceSeal:true});
   const {instance:restarted}=await wake(storage);
-  assert.equal(restarted.world.citizens[0].memories.length,512,'old memories must be discarded while decoding each Citizen');
-  assert.equal(restarted.pendingTrimmedMemories,988);
+  assert.equal(restarted.world.citizens[0].memories.length,128,'old memories must be discarded while decoding each Citizen');
+  assert.equal(restarted.pendingTrimmedMemories,1372);
   await restarted.tick(0);
   const {instance:verified}=await wake(storage);
   const memories=verified.world.citizens[0].memories;
-  assert.equal(memories.length,512);
-  assert.equal(memories[0].id,'legacy:988');
+  assert.equal(memories.length,128);
+  assert.equal(memories[0].id,'legacy:1372');
   assert.equal(memories.at(-1).source.eventId,'e:1499');
 });
 

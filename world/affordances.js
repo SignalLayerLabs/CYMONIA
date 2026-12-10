@@ -2,14 +2,15 @@ import {knows,knowsEntity} from './epistemics.js';
 import {ensureCognitionState,outcomeModifier} from './cognition-state.js';
 import {resourceConceptId,explorationCellKey} from './perception.js';
 import {MATERIAL_PROPERTIES} from './materials.js';
+import {prototypeEvidence} from './artifacts.js';
 import {hash32,stableId} from './rng.js';
 import {activeStrategy} from './strategy.js';
 import {terrainAt,nearestDryLandPoint,isWaterTerrainKind,isSleepUnsafeTerrainKind} from './terrain.js';
 import {constructionDemand,nightPressure,rememberedCrowding,structureUseSummary} from './living-world.js';
 import {grievancePressure,strongestGrievance} from './destruction.js';
-import {activeConcepts,knowledgeForEntity as storedKnowledgeForEntity} from './knowledge-storage.js';
+import {attendedConcepts,knowledgeForEntity as storedKnowledgeForEntity} from './knowledge-storage.js';
 import {procedureProposal} from './procedures.js';
-import {availableProgram} from './programming.js';
+import {availablePrograms,programAuthorshipSource} from './programming.js';
 import {neuralActivations,neuralPreference,neuralScratch} from './neural-brain.js';
 
 const clamp01=value=>Math.max(0,Math.min(1,Number(value)||0));
@@ -172,8 +173,9 @@ export function proposeBuildSite(world,citizen,at=world.clock.worldMinute){
   }
 
   const candidates=[];
-  for(let ai=0;ai<unique.length;ai++){
-    const anchor=unique[ai];
+  const attended=[unique[0],...attentionWindow(unique.slice(1),11,citizen,at)];
+  for(let ai=0;ai<attended.length;ai++){
+    const anchor=attended[ai];
     for(const radius of [4,7,10])for(let step=0;step<12;step++){
       const h=hash32(`${world.seed}|${citizen.id}|${Math.floor(at/120)}|build-site|${ai}|${radius}|${step}`);
       const angle=((h%10000)/10000)*Math.PI*2;
@@ -207,6 +209,10 @@ export function proposeBuildSite(world,citizen,at=world.clock.worldMinute){
 export function enumerateAffordances(world,citizen,at=world.clock.worldMinute){
   if(!citizen?.alive||citizen.currentActionId)return [];
   const candidates=[],held=heldObjects(world,citizen);
+  const heldAttention=attentionWindow(held,12,citizen,at);
+  const heldFacts=new Map(heldAttention.map(object=>[object.id,knowledgeForEntity(citizen,object.id)]));
+  const materialStock=new Map();
+  for(const object of held)materialStock.set(object.material,(materialStock.get(object.material)||0)+object.quantity);
   const knownResources=world.resourceDeposits.filter(deposit=>deposit.quantity>0&&knowsEntity(citizen,deposit.id)&&knows(citizen,resourceConceptId(deposit)));
   // Match the cognitive context's 12 people / 32 concepts attention window.
   // Rotating it avoids a lifetime all-concepts × all-neighbors comparison when
@@ -233,24 +239,25 @@ export function enumerateAffordances(world,citizen,at=world.clock.worldMinute){
   }
 
   for(const deposit of knownResources){
-    const distance=dist(citizen.position,deposit.position),heldSame=held.reduce((sum,object)=>sum+(object.material===deposit.type?object.quantity:0),0);
+    const distance=dist(citizen.position,deposit.position),heldSame=materialStock.get(deposit.type)||0;
     candidates.push({family:'gather',key:`gather:${deposit.id}`,targetId:deposit.id,utility:.32,inventoryFit:clamp01(1-heldSame/2),novelty:heldSame?0:.25,effort:Math.min(1,distance/50),risk:clamp01(deposit.accessDifficulty),proposal:proposal('gather',[resourceConceptId(deposit)],resourceAction(citizen,deposit,'GATHER',12,'self_directed',{quantity:1}))});
     if(!held.length&&hasUnknownObservableProperty(citizen,deposit))candidates.push({family:'experiment',key:`experiment:${deposit.id}:observe`,targetId:deposit.id,utility:.08,knowledgeGap:.55,novelty:.55,effort:Math.min(1,distance/50),risk:clamp01(deposit.accessDifficulty),proposal:proposal('experiment',[resourceConceptId(deposit)],[{type:'EXPERIMENT',durationMinutes:30,targetId:deposit.id,purpose:'experiment',concepts:[resourceConceptId(deposit)],payload:{targetIds:[deposit.id],methodCode:'observe'}}])});
   }
 
-  for(const object of held){
+  for(const [index,object] of heldAttention.entries()){
+    const facts=heldFacts.get(object.id);
     // These are motor hypotheses over personally observed matter, not recipes or
     // named technologies. The physical interpreter may reject any attempt.
-    if(knowledgeForEntity(citizen,object.id).length&&held.indexOf(object)<4){
+    if(facts.length&&index<4){
       const cycle=hash32(`${citizen.id}|${object.id}|${Math.floor(at/180)}`)%4;
       const hypotheses=[{primitive:'rotate',target:0,angle:45,workJ:30},{primitive:'impact',target:0,forceN:120,workJ:150},{primitive:'abrade',target:0,workJ:150},{primitive:'shape',target:0,form:'hollow',workJ:200}];
       candidates.push({family:'experiment',key:`physical:${object.id}:${cycle}`,targetId:object.id,utility:.24,inventoryFit:.65,knowledgeGap:.5,novelty:.6,effort:.12,risk:.12,proposal:proposal('experiment',[],[{type:'EXPERIMENT',durationMinutes:20,targetId:object.id,purpose:'experiment',concepts:[],payload:{inputObjectIds:[object.id],operations:[hypotheses[cycle]]}}])});
     }
     if(hasUnknownObservableProperty(citizen,object))candidates.push({family:'experiment',key:`experiment:${object.id}:observe`,targetId:object.id,utility:.48,knowledgeGap:1,inventoryFit:.8,novelty:.85,effort:.05,risk:.05,proposal:proposal('experiment',[],[{type:'EXPERIMENT',durationMinutes:30,targetId:object.id,purpose:'experiment',concepts:[],payload:{targetIds:[object.id],methodCode:'observe'}}])});
-    if(knowledgeForEntity(citizen,object.id).length)candidates.push({family:'transform',key:`transform:${object.id}`,targetId:object.id,utility:.24,inventoryFit:.9,knowledgeGap:.2,novelty:.55,effort:.2,risk:.12,proposal:proposal('transform',knowledgeForEntity(citizen,object.id).map(entry=>entry.concept),[{type:'ASSEMBLE',durationMinutes:35,purpose:'experiment',concepts:knowledgeForEntity(citizen,object.id).map(entry=>entry.concept),payload:{inputObjectIds:[object.id],quantities:[object.quantity],form:'bundle'}}])});
+    if(object.kind!=='bundle'&&facts.length)candidates.push({family:'transform',key:`transform:${object.id}`,targetId:object.id,utility:.24,inventoryFit:.9,knowledgeGap:.2,novelty:.55,effort:.2,risk:.12,proposal:proposal('transform',facts.map(entry=>entry.concept),[{type:'ASSEMBLE',durationMinutes:35,purpose:'experiment',concepts:facts.map(entry=>entry.concept),payload:{inputObjectIds:[object.id],quantities:[object.quantity],form:'bundle'}}])});
   }
 
-  const concepts=nearby.length?attentionWindow(activeConcepts(citizen),32,citizen,at):[];
+  const concepts=nearby.length?attendedConcepts(citizen,hash32(citizen.id)+Math.floor(at/120)*32,32):[];
   for(const other of nearby){
     const gap=concepts.find(concept=>!knows(other,concept));
     if(gap){
@@ -265,24 +272,40 @@ export function enumerateAffordances(world,citizen,at=world.clock.worldMinute){
   }
 
 
-  const looseKnown=(world.objects||[]).filter(object=>object.quantity>0&&(object.holderId===null||object.holderId===undefined)&&object.position&&knowsEntity(citizen,object.id)&&dist(citizen.position,object.position)<=14).slice(0,6);
+  const looseKnown=(world.objects||[]).filter(object=>object.quantity>0&&(object.holderId===null||object.holderId===undefined)&&object.position&&dist(citizen.position,object.position)<=14&&knowsEntity(citizen,object.id)).slice(0,6);
   for(const object of looseKnown){
     const distance=dist(citizen.position,object.position);
     candidates.push({family:'pickup',key:`pickup:${object.id}`,targetId:object.id,utility:.10,inventoryFit:.35,novelty:object.provenance?.type==='DESTRUCTION_SALVAGE'?.42:.12,effort:Math.min(.35,distance/40),risk:.03,proposal:proposal('pickup',[],distance>1.5?[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(distance*2)),targetId:object.id,targetPosition:object.position,purpose:'self_directed',concepts:[]},{type:'PICKUP',durationMinutes:5,targetId:object.id,purpose:'self_directed',concepts:[]}]:[{type:'PICKUP',durationMinutes:5,targetId:object.id,purpose:'self_directed',concepts:[]}])});
   }
 
   const repairMaterial=held.find(object=>object.quantity>.1);
-  for(const structure of (world.buildings||[]).filter(b=>b.position&&b.condition>0&&b.condition<.82&&knowsEntity(citizen,b.id)).slice(0,5)){
+  const structures=(world.buildings||[]).filter(b=>b.position&&b.condition>0&&knowsEntity(citizen,b.id));
+  structures.sort((a,b)=>dist(citizen.position,a.position)-dist(citizen.position,b.position));
+  for(const structure of structures.slice(0,5)){
     const distance=dist(citizen.position,structure.position),use=structureUseSummary(world,structure.id,at);
-    if(repairMaterial)candidates.push({family:'repair',key:`repair:${structure.id}`,targetId:structure.id,utility:.12+(1-structure.condition)*.3+Math.min(.2,use.minutes/5000),relationship:0,inventoryFit:.55,novelty:.12,effort:Math.min(.5,distance/50),risk:.04,proposal:proposal('repair',[],distance>1.5?[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(distance*2)),targetId:structure.id,targetPosition:structure.position,purpose:'cooperate',concepts:[]},{type:'REPAIR',durationMinutes:30,targetId:structure.id,purpose:'cooperate',concepts:[],payload:{materialObjectId:repairMaterial.id,effortMinutes:30}}]:[{type:'REPAIR',durationMinutes:30,targetId:structure.id,purpose:'cooperate',concepts:[],payload:{materialObjectId:repairMaterial.id,effortMinutes:30}}])});
-    if(structure.condition<.38&&use.minutes<240){
-      candidates.push({family:'dismantle',key:`dismantle:${structure.id}`,targetId:structure.id,utility:.12+(1-structure.condition)*.2,inventoryFit:.18,novelty:.16,effort:Math.min(.55,distance/50),risk:.16,proposal:proposal('dismantle',[],distance>1.5?[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(distance*2)),targetId:structure.id,targetPosition:structure.position,purpose:'self_directed',concepts:[]},{type:'DISMANTLE',durationMinutes:45,targetId:structure.id,purpose:'self_directed',concepts:[],payload:{effortMinutes:45}}]:[{type:'DISMANTLE',durationMinutes:45,targetId:structure.id,purpose:'self_directed',concepts:[],payload:{effortMinutes:45}}])});
-    }
-    const associated=[structure.provenance?.initiatorId,...(structure.provenance?.contributorIds||[])].filter(Boolean);
-    const retaliation=Math.max(0,...associated.map(id=>grievancePressure(world,citizen,id,at)));
-    if(retaliation>.2){
-      candidates.push({family:'destroy',key:`destroy:${structure.id}`,targetId:structure.id,utility:.04+retaliation*.48,novelty:.05,effort:Math.min(.55,distance/50),risk:.42,proposal:proposal('destroy',[],distance>1.5?[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(distance*2)),targetId:structure.id,targetPosition:structure.position,purpose:'self_directed',concepts:[]},{type:'DESTROY',durationMinutes:45,targetId:structure.id,purpose:'self_directed',concepts:[],payload:{effortMinutes:45}}]:[{type:'DESTROY',durationMinutes:45,targetId:structure.id,purpose:'self_directed',concepts:[],payload:{effortMinutes:45}}])});
-    }
+    const effort=Math.min(.55,distance/50);
+    const steward=structure.provenance?.initiatorId;
+    const own=steward===citizen.id;
+    const attachment=clamp01(use.minutes/5000);
+    const risk=own?.08:.22+attachment*.35;
+    const nearbyAction=(type,durationMinutes,payload={})=>[
+      ...(distance>1.5?[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(distance*2)),
+        targetId:structure.id,targetPosition:structure.position,purpose:'self_directed',concepts:[]}]:[]),
+      {type,durationMinutes,targetId:structure.id,purpose:'self_directed',concepts:[],payload}
+    ];
+    if(repairMaterial&&structure.condition<.82)candidates.push({family:'repair',key:`repair:${structure.id}`,
+      targetId:structure.id,utility:.12+(1-structure.condition)*.3+attachment*.2,inventoryFit:.55,novelty:.12,
+      effort,risk:.04,proposal:proposal('repair',[],nearbyAction('REPAIR',30,{materialObjectId:repairMaterial.id,effortMinutes:30}))});
+    const salvage=clamp01((1-structure.condition)*.6+(own?.3:.12)-attachment*.6);
+    candidates.push({family:'dismantle',key:`dismantle:${structure.id}`,targetId:structure.id,
+      utility:.04+salvage*.48,inventoryFit:salvage*.65,novelty:.14,effort,risk,
+      proposal:proposal('dismantle',[],nearbyAction('DISMANTLE',45,{effortMinutes:45}))});
+    const associated=[steward,...(structure.provenance?.contributorIds||[])].filter(Boolean);
+    const dispute=Math.max(0,...associated.map(id=>grievancePressure(world,citizen,id,at)));
+    const assertiveness=clamp01(citizen.psychology?.aggression)*clamp01(citizen.psychology?.riskTolerance);
+    candidates.push({family:'destroy',key:`destroy:${structure.id}`,targetId:structure.id,
+      utility:.02+dispute*.52+assertiveness*.18,novelty:.08,effort,risk:risk+.12,
+      proposal:proposal('destroy',[],nearbyAction('DESTROY',55,{effortMinutes:55}))});
   }
 
   const grievance=strongestGrievance(world,citizen,at);
@@ -342,18 +365,20 @@ export function enumerateAffordances(world,citizen,at=world.clock.worldMinute){
     });
   }
 
-  const testedHeld=held.filter(object=>knowledgeForEntity(citizen,object.id).length);
+  const testedHeld=heldAttention.filter(object=>heldFacts.get(object.id).length);
   if(testedHeld.length>=2&&!activeProjects.some(project=>project.initiatorId===citizen.id)){
     // Demand is evaluated where the Citizen currently lives/experiences the
     // problem, BEFORE looking for empty land. Empty land is not itself demand.
     const demand=constructionDemand(world,citizen,citizen.position,at);
-    if(demand.shouldBuild){
-      const conceptsForBuild=[...new Set(testedHeld.flatMap(object=>knowledgeForEntity(citizen,object.id).map(entry=>entry.concept)))].slice(0,12);
+    const inputObjectIds=testedHeld.map(object=>object.id);
+    const initiative=!demand.shouldBuild&&prototypeEvidence(world,citizen,inputObjectIds);
+    if(demand.shouldBuild||initiative){
+      const conceptsForBuild=[...new Set(testedHeld.flatMap(object=>heldFacts.get(object.id).map(entry=>entry.concept)))].slice(0,12);
       const site=proposeBuildSite(world,citizen,at);
       if(site)candidates.push({
         family:'build',
         key:`build:new:${Math.floor(site.x)}:${Math.floor(site.y)}`,
-        utility:.06+demand.score*.52,
+        utility:initiative?.34+.18*clamp01(citizen.psychology?.confidence)+.18*clamp01(citizen.psychology?.curiosity):.06+demand.score*.52,
         inventoryFit:1,
         knowledgeGap:.06,
         novelty:.10,
@@ -373,13 +398,13 @@ export function enumerateAffordances(world,citizen,at=world.clock.worldMinute){
             purpose:'construct',
             concepts:conceptsForBuild,
             payload:{
-              inputObjectIds:testedHeld.map(object=>object.id),
+              inputObjectIds,
               site,
               workMinutes:240,
-              form:'structure',
-              reasonSummary:'observed_unsheltered_need',
+              form:initiative?'platform':'structure',
+              reasonSummary:initiative?'citizen_material_trial':'observed_unsheltered_need',
               reasonConceptIds:conceptsForBuild,
-              demandEvidence:demand.evidence
+              ...(initiative?{initiative:'material_trial'}:{demandEvidence:demand.evidence})
             }
           }
         ])
@@ -440,12 +465,22 @@ function stableCandidateOrder(world,citizen,a,b,at){
 export function chooseAffordance(world,citizen,at=world.clock.worldMinute,{includeProgram=false,accept=null}={}){
   const candidates=enumerateAffordances(world,citizen,at);
   if(!candidates.length)return null;
-  const routine=includeProgram?availableProgram(world,citizen,at):null;
-  if(routine){
-    const action=routine.actions.at(-1),utilities={CARE:.34,REST:.1,OBSERVE:.08};
+  const routines=includeProgram?availablePrograms(world,citizen,at,hash32(`${citizen.id}|${at}`)):[];
+  let considered=0;
+  for(const routine of routines){
+    const action=routine.actions.find(item=>item.type!=='MOVE'),utilities={CARE:.34,REST:.1,OBSERVE:.08};
     candidates.push({family:'program-run',key:`program:${routine.programId}`,targetId:action.targetId,
-      utility:utilities[action.type]??.36,effort:clamp01(routine.actions.reduce((sum,item)=>sum+item.durationMinutes,0)/180),
+      utility:(utilities[action.type]??.36)+routine.reuseValue,effort:clamp01(routine.actions.reduce((sum,item)=>sum+item.durationMinutes,0)/180),
       social:['CARE','COMMUNICATE','TRANSFER'].includes(action.type)?1:0,proposal:routine});
+    if(++considered===3)break;
+  }
+  const source=includeProgram?programAuthorshipSource(world,citizen):null;
+  if(source){
+    const experience=Number(citizen.cognition?.local?.outcomes?.[source.affordanceFamily]?.successes||0);
+    candidates.push({family:'program',key:`program:author:${source.affordanceFamily}`,
+      utility:.4+clamp01(citizen.psychology?.confidence)*.25+Math.min(.25,experience/16),effort:.09,novelty:.55,knowledgeGap:.36,
+      proposal:proposal('program',[],[{type:'PROGRAM',durationMinutes:20,purpose:'self_directed',
+        payload:{sourcePlanId:source.id}}])});
   }
   const context=scoringContext(world,citizen,at);
   for(const candidate of candidates)candidate.score=scoreCandidate(citizen,candidate,at,context);

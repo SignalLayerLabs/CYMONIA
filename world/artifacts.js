@@ -54,7 +54,8 @@ export function beginConstruction(world,citizen,designId,site,objectIds,at=world
     createdWorldMinute:at,footprintRadius,phase:'site',
     contributorIds:[citizen.id],contributionMinutesByCitizenId:{},
     whySummary:metadata.whySummary||null,whyConceptIds:[...(metadata.whyConceptIds||d.concepts||[])].slice(0,12),
-    demandEvidence:metadata.demandEvidence&&typeof metadata.demandEvidence==='object'?{...metadata.demandEvidence}:null
+    demandEvidence:metadata.demandEvidence&&typeof metadata.demandEvidence==='object'?{...metadata.demandEvidence}:null,
+    ...(metadata.initiativeEvidence?{initiativeEvidence:metadata.initiativeEvidence}:{})
   };
   world.projects.push(p);
   for(const o of objects){
@@ -63,10 +64,27 @@ export function beginConstruction(world,citizen,designId,site,objectIds,at=world
     o.holderId=null;
     citizen.possessions=(citizen.possessions||[]).filter(id=>id!==o.id);
   }
-  appendEvent(world,'CONSTRUCTION_STARTED',citizen.id,{projectId:p.id,designId,site:p.site,terrainKind:p.terrainKind,foundationFactor:p.foundationFactor,workRequiredMinutes:p.workRequiredMinutes,stagedMaterialObjectIds:p.stagedMaterialObjectIds,phase:p.phase,demandEvidence:p.demandEvidence},[],at);
+  appendEvent(world,'CONSTRUCTION_STARTED',citizen.id,{projectId:p.id,designId,site:p.site,terrainKind:p.terrainKind,foundationFactor:p.foundationFactor,workRequiredMinutes:p.workRequiredMinutes,stagedMaterialObjectIds:p.stagedMaterialObjectIds,phase:p.phase,demandEvidence:p.demandEvidence,initiativeEvidence:p.initiativeEvidence},[],at);
   return p;
 }
-export function beginEmpiricalConstruction(world,citizen,spec,at=world.clock.worldMinute){const design=registerEmpiricalDesign(world,citizen,{concepts:spec.concepts,inputObjectIds:spec.inputObjectIds,workMinutes:spec.workMinutes,form:spec.form},at);return beginConstruction(world,citizen,design.id,spec.site,spec.inputObjectIds,at,{whySummary:spec.whySummary||null,whyConceptIds:spec.reasonConceptIds||spec.concepts||[],demandEvidence:spec.demandEvidence||null});}
+export function prototypeEvidence(world,citizen,inputObjectIds){
+  if(inputObjectIds.length<2||world.projects.some(p=>p.initiatorId===citizen.id&&p.status==='construction'))return null;
+  const ids=new Set(inputObjectIds),tested=new Map();
+  for(const experiment of world.experiments){
+    if(experiment.actorId!==citizen.id)continue;
+    for(const observation of experiment.observations||[]){
+      const objectId=observation.evidence?.entityId;
+      if(ids.has(objectId)&&knows(citizen,observation.conceptId))tested.set(objectId,experiment.id);
+    }
+  }
+  if(tested.size<2)return null;
+  let mass=0,available=0;
+  for(const object of world.objects)if(ids.has(object.id)&&object.holderId===citizen.id&&!object.reservedProjectId&&object.quantity>0){
+    mass+=objectMass(object);available++;
+  }
+  return available===ids.size&&mass>=4?{kind:'material_trial',experimentIds:[...new Set(tested.values())]}:null;
+}
+export function beginEmpiricalConstruction(world,citizen,spec,at=world.clock.worldMinute){const design=registerEmpiricalDesign(world,citizen,{concepts:spec.concepts,inputObjectIds:spec.inputObjectIds,workMinutes:spec.workMinutes,form:spec.form},at);return beginConstruction(world,citizen,design.id,spec.site,spec.inputObjectIds,at,{whySummary:spec.whySummary||null,whyConceptIds:spec.reasonConceptIds||spec.concepts||[],demandEvidence:spec.demandEvidence||null,initiativeEvidence:spec.initiativeEvidence});}
 function protectionFromMaterials(incorporated){let mass=0,thermal=0,water=0;for(const [material,quantity] of Object.entries(incorporated)){const q=Math.max(0,Number(quantity)||0),p=MATERIAL_PROPERTIES[material]||MATERIAL_PROPERTIES.composite;mass+=q;thermal+=q*Number(p.thermalResistance||.25);water+=q*Number(p.waterResistance||.35);}if(mass<=0)return{thermal:.2,precipitation:.25};return{thermal:clamp(thermal/mass,.08,.95),precipitation:clamp(water/mass,.08,.98)};}
 export function applyConstructionWork(world,citizen,projectId,minutes,at=world.clock.worldMinute){
   const p=world.projects.find(x=>x.id===projectId);if(!p||p.status!=='construction')throw new Error('project_not_active');
@@ -102,7 +120,8 @@ export function applyConstructionWork(world,citizen,projectId,minutes,at=world.c
     id:stableId('building',p.id),kind:'structure',designId:d.id,position:{...p.site},
     footprintRadius:Math.max(2.25,Number(p.footprintRadius)||designFootprintRadius(d)),condition:1,
     massKg:incorporatedMassKg,materials:incorporated,protection,createdWorldMinute:at,occupants:[],accessAgreements:[],
-    provenance:{projectId:p.id,designId:d.id,initiatorId:p.initiatorId,completedByCitizenId:citizen.id,contributorIds:[...p.contributorIds],contributionMinutesByCitizenId:{...p.contributionMinutesByCitizenId},whySummary:p.whySummary||null,whyConceptIds:[...(p.whyConceptIds||[])],terrainKind:p.terrainKind,demandEvidence:p.demandEvidence||null}
+    provenance:{projectId:p.id,designId:d.id,initiatorId:p.initiatorId,completedByCitizenId:citizen.id,contributorIds:[...p.contributorIds],contributionMinutesByCitizenId:{...p.contributionMinutesByCitizenId},whySummary:p.whySummary||null,whyConceptIds:[...(p.whyConceptIds||[])],terrainKind:p.terrainKind,demandEvidence:p.demandEvidence||null,
+      ...(p.initiativeEvidence?{initiativeEvidence:p.initiativeEvidence}:{})}
   };
   world.buildings.push(b);
   for(const id of new Set([p.initiatorId,citizen.id,...(p.contributorIds||[])])){
