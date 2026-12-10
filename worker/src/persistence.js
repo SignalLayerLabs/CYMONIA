@@ -3,6 +3,7 @@ export const ACCOUNT_RESERVE_ROW_WRITE_BUDGET=40_000;
 export const SAFE_ROW_WRITE_BUDGET=40_000;
 export const EMERGENCY_ROW_WRITE_BUDGET=60_000;
 export const SNAPSHOT_ENCODING='gzip-base64-v1';
+import {knowledgeColumnBatch} from './knowledge-archive.js';
 import {knowledgeStorage,knowledgeSnapshotValue} from '../../world/knowledge-storage.js';
 import {checkpointIndexDictionary,checkpointIndexHeader,encodeKnowledgeIndex,encodeKnownIndex,
   readCheckpointIndexHeader,restoreCitizenIndices} from './checkpoint-indices.js';
@@ -80,6 +81,16 @@ function* worldJsonRecords(value,ancestors=new Set(),key='',packedKnowledge=fals
     if(!first)yield ',';first=false;yield text;
   }yield ']';return;}
   value=knowledgeSnapshotValue(value);
+  const compactBatch=knowledgeColumnBatch(value);
+  if(compactBatch){
+    const length=value.length;
+    yield '[';
+    for(let start=0;start<length;start+=256){
+      if(start)yield ',';
+      yield JSON.stringify(compactBatch(start,Math.min(length,start+256))).slice(1,-1);
+    }
+    yield ']';return;
+  }
   if(value&&typeof value.toJSON==='function')value=value.toJSON(key);
   if(!value||typeof value!=='object'){yield JSON.stringify(value)??'null';return;}
   if(isSmallJsonRecord(value)){yield JSON.stringify(value);return;}

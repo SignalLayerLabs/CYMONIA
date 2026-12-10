@@ -30,16 +30,28 @@ class CheckpointPageColumn {
 // Keep the existing array interface while owning compact numeric storage.
 // Cold restore owns exactly its existing rows; append growth adds at most half
 // a column of spare capacity instead of duplicating all mature-world indices.
-function indexColumn(source=[],boolean=false){
-  let length=source.length,capacity=Math.max(64,length);
-  let data=boolean?new Uint8Array(capacity):new Uint32Array(capacity);
-  for(let i=0;i<length;i++){
-    if(boolean?typeof source[i]!=='boolean':!Number.isSafeInteger(source[i])||source[i]<0||source[i]>=0xffffffff)throw new Error('knowledge_index_value_invalid');
-    data[i]=boolean?Number(source[i]):source[i];
+const columnStorage=new WeakMap();
+const columnTypes={1:Uint8Array,2:Uint16Array,4:Uint32Array};
+function indexColumn(source=[],boolean=false,minimumBytes=2){
+  let length=source.length,capacity=length,width=boolean?1:minimumBytes;
+  let data=new columnTypes[width](capacity);
+  function write(index,value){
+    if(boolean?typeof value!=='boolean':!Number.isSafeInteger(value)||value<0||value>=0xffffffff)
+      throw new Error('knowledge_index_value_invalid');
+    const needed=boolean||value<=0xff?1:value<=0xffff?2:4;
+    if(index>=capacity||needed>width){
+      capacity=index>=capacity?Math.max(64,Math.ceil(capacity*1.5),index+1):capacity;
+      width=Math.max(width,needed);
+      const next=new columnTypes[width](capacity);
+      next.set(data);data=next;
+    }
+    data[index]=value;
   }
-  return new Proxy([],{
+  for(let i=0;i<length;i++)write(i,source[i]);
+  const batch=(start,end)=>Array.from(data.subarray(start,end),boolean?Boolean:undefined);
+  const column=new Proxy([],{
     get(target,key,receiver){if(key==='length')return length;
-      if(key==='toJSON')return ()=>Array.from(data.subarray(0,length),boolean?Boolean:undefined);
+      if(key==='toJSON')return ()=>batch(0,length);
       if(numeric(key)){const index=Number(key);return index<length?(boolean?Boolean(data[index]):data[index]):undefined;}
       return Reflect.get(target,key,receiver);},
     has(target,key){return numeric(key)?Number(key)<length:Reflect.has(target,key);},
@@ -48,13 +60,15 @@ function indexColumn(source=[],boolean=false){
       {value:undefined,writable:true,enumerable:true,configurable:true}:Reflect.getOwnPropertyDescriptor(target,key);},
     set(target,key,value){
       if(key==='length'){if(value!==length)throw new Error('knowledge_index_length_mutation');return true;}
-      if(!numeric(key))throw new Error('knowledge_index_mutation');const index=Number(key);
-      if(boolean?typeof value!=='boolean':!Number.isSafeInteger(value)||value<0||value>=0xffffffff)throw new Error('knowledge_index_value_invalid');
-      if(index>=capacity){capacity=Math.max(Math.ceil(capacity*1.5),index+1);const next=boolean?new Uint8Array(capacity):new Uint32Array(capacity);next.set(data);data=next;}
-      data[index]=boolean?Number(Boolean(value)):value;length=Math.max(length,index+1);return true;
+      if(!numeric(key))throw new Error('knowledge_index_mutation');
+      const index=Number(key);write(index,value);length=Math.max(length,index+1);return true;
     }
   });
+  columnStorage.set(column,{batch,bytes:()=>data.byteLength});
+  return column;
 }
+
+export function knowledgeColumnBatch(column){return columnStorage.get(column)?.batch;}
 
 // Immutable compressed pages are packed once into durable bins. The guarded
 // checkpoint owns the bin descriptors and logical order; caches are disposable.
@@ -83,7 +97,11 @@ export class KnowledgeArchive {
     this.backingBytes=0;this.cachedCodeUnits=0;this.serializedCodeUnits=0;this.dirtyCodeUnits=0;
     this.hydrateEntry=()=>{};
   }
-  stats(){return {cachedCodeUnits:this.cachedCodeUnits,dirtyCodeUnits:this.dirtyCodeUnits,
+  stats(){
+    let logicalIndexBytes=0;
+    for(const store of this.stores)for(const column of [store.rows,store.offsets,store.sourceCounts,store.active])
+      logicalIndexBytes+=columnStorage.get(column).bytes();
+    return {logicalIndexBytes,cachedCodeUnits:this.cachedCodeUnits,dirtyCodeUnits:this.dirtyCodeUnits,
     cachedPages:this.cache.size,pageReads:this.pageReads,livePages:this.pageRefs.size,
     serializedCodeUnits:this.serializedCodeUnits,compressedBytes:this.backingBytes+this.binCacheBytes,
     pendingCompressedBytes:this.backingBytes,cachedBinBytes:this.binCacheBytes,archivedCompressedBytes:[...this.bins.values()].reduce((n,b)=>n+b.size,0),
@@ -268,7 +286,7 @@ export class KnowledgeArchive {
     this.releaseDeadPages();
     if(this.backingBytes+bytes.byteLength>this.maxBackingBytes)throw new Error('knowledge_compressed_capacity_exceeded');
     const id=this.nextPageId++;
-    const ends=new Uint32Array(records.length),activeBits=new Uint8Array(Math.ceil(records.length/8));
+    const ends=new (text.length<65536?Uint16Array:Uint32Array)(records.length),activeBits=new Uint8Array(Math.ceil(records.length/8));
     let end=1;
     for(let offset=0;offset<handles.length;offset++){
       const {store,index}=handles[offset];
@@ -341,17 +359,28 @@ export class KnowledgeArchive {
         !Array.isArray(activeBits)||activeBits.length!==Math.ceil(ends.length/8)||hash32(ends.join(','))!==endsChecksum)throw new Error('knowledge_page_descriptor_invalid');
       const prior=this.pages.get(id);
       if(prior&&(prior.binId!==binId||prior.offset!==offset||prior.length!==length||prior.checksum!==checksum||prior.endsChecksum!==endsChecksum))throw new Error('knowledge_page_descriptor_conflict');
-      if(!prior){this.pages.set(id,{binId,offset,length,rawBytes,checksum,ends:new Uint32Array(ends),endsChecksum,concepts:new Array(ends.length),activeBits:new Uint8Array(activeBits)});
+      if(!prior){
+        const EndColumn=rawBytes<65536&&ends.every(end=>Number.isSafeInteger(end)&&end>=0&&end<=0xffff)
+          ?Uint16Array:Uint32Array;
+        this.pages.set(id,{binId,offset,length,rawBytes,checksum,ends:new EndColumn(ends),endsChecksum,
+          concepts:new Array(ends.length),activeBits:new Uint8Array(activeBits)});
         this.pageRefs.set(id,0);this.pageCounts.set(id,ends.length);}
       this.nextPageId=Math.max(this.nextPageId,id+1);
     }
     const n=saved.concepts.length;
     for(const field of ['active','entities','rows','offsets','sourceCounts'])if(!Array.isArray(saved[field])||saved[field].length!==n)throw new Error('knowledge_index_invalid');
-    store.concepts=saved.concepts.map(value=>this.internIndexString(value));
+    store.concepts=saved.concepts;
+    for(let i=0;i<n;i++)store.concepts[i]=this.internIndexString(store.concepts[i]);
     const lookupIndex=citizen.alive===false?null:new CompactStringIndex(store.concepts,n);
     store.lookupIndex=lookupIndex;
-    store.entities=saved.entities.map(value=>Array.isArray(value)?value.map(id=>this.internIndexString(id)):this.internIndexString(value));
-    for(const field of ['rows','offsets','sourceCounts'])store[field]=indexColumn(saved[field]);
+    store.entities=saved.entities;
+    for(let i=0;i<n;i++){
+      const value=store.entities[i];
+      store.entities[i]=Array.isArray(value)?value.map(id=>this.internIndexString(id)):this.internIndexString(value);
+    }
+    store.rows=indexColumn(saved.rows);
+    store.offsets=indexColumn(saved.offsets);
+    store.sourceCounts=indexColumn(saved.sourceCounts,false,1);
     store.active=indexColumn(saved.active,true);
     store.fallbackIds=new Map(saved.fallbackIds.map(([index,id])=>[index,this.internIndexString(id)]));
     for(let i=0;i<n;i++){
@@ -412,7 +441,7 @@ class ArchivedKnowledge {
   constructor(archive){
     this.archive=archive;this.concepts=[];this.active=indexColumn([],true);this.entities=[];
     this.rows=indexColumn();this.offsets=indexColumn();this.lookupIndex=new CompactStringIndex(this.concepts);this.fallbackIds=new Map();this.dirty=new Map();
-    this.activeCount=0;this.sourceCount=0;this.sourceCounts=indexColumn();this.views=new Map();
+    this.activeCount=0;this.sourceCount=0;this.sourceCounts=indexColumn([],false,1);this.views=new Map();
     this.entityCache=new Map();this.entityCacheIndices=0;
     const store=this;
     this.array=bindKnowledgeStorage(new Proxy([],{

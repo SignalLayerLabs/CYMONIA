@@ -68,7 +68,8 @@ function decodeRef(value,strings){
 function decodeRefs(values,strings){
   if(!strings)throw new Error('knowledge_index_dictionary_missing');
   if(!Array.isArray(values))fail();
-  return values.map(value=>decodeRef(value,strings));
+  for(let i=0;i<values.length;i++)values[i]=decodeRef(values[i],strings);
+  return values;
 }
 export function restoreCitizenIndices(citizen,strings){
   const known=citizen?.knownEntityIds;
