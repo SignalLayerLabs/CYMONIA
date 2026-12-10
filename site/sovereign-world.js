@@ -12,8 +12,8 @@ function climateState(w){const minute=worldMinute(w),dayPhase=Number(w.environme
 function citizenName(c){return c.selfName||c.observerDisplayName||c.id.replace('genesis:','Citizen ');}
 function goalLabel(g){if(!g)return 'No long-term goal exposed';if(typeof g==='string')return g;const actions=Array.isArray(g.actionTypes)?g.actionTypes:[],concepts=Array.isArray(g.concepts)?g.concepts:[];return [actions.length?actions.join(' → '):'',concepts.length?`concepts ${concepts.join(', ')}`:''].filter(Boolean).join(' · ')||'Self-directed';}
 function modeLabel(mode){return({[CONNECTION.LIVE]:'LIVE · CANONICAL WORLD',[CONNECTION.DEGRADED]:'DEGRADED · LAST CANONICAL STATE',[CONNECTION.REPLAY]:'OFFLINE · GENESIS REPLAY',[CONNECTION.RECONNECTING]:'RECONNECTING TO CANONICAL WORLD',[CONNECTION.CONNECTING]:'CONNECTING TO CANONICAL WORLD'})[mode]||mode;}
-function setConnectionMode(mode,detail){state.mode=mode;const badge=document.querySelector('.truth-badge');if(badge)badge.dataset.mode=mode;$('truthText').textContent=modeLabel(mode);$('worldStatus').textContent=mode===CONNECTION.LIVE?'CANONICAL WORLD':mode;if(mode===CONNECTION.DEGRADED&&detail?.retryInMs)$('worldStatus').textContent=`RETRY ${Math.ceil(detail.retryInMs/1000)}s`;}
-function acceptWorld(world,meta={}){state.world=world;state.renderer?.setState(world);state.renderer?.setOwnedCitizen?.(state.myAvatar?.citizenId||null);$('worldLoader')?.classList.add('ready');renderAll();}
+function setConnectionMode(mode,detail){state.mode=mode;const badge=document.querySelector('.truth-badge');if(badge)badge.dataset.mode=mode;$('truthText').textContent=modeLabel(mode);$('worldStatus').textContent=mode===CONNECTION.LIVE?'CANONICAL WORLD':mode;if(mode===CONNECTION.DEGRADED&&detail?.retryInMs)$('worldStatus').textContent=`RETRY ${Math.ceil(detail.retryInMs/1000)}s`;if(!$('societyHistory').hidden&&$('historyCategory').value==='dialogue')renderHistory();}
+function acceptWorld(world,meta={}){if(meta.canonical)rememberDialogue(world);state.world=world;state.renderer?.setState(world);state.renderer?.setOwnedCitizen?.(state.myAvatar?.citizenId||null);$('worldLoader')?.classList.add('ready');renderAll();}
 function renderTop(){
   const w=state.world;if(!w)return;
   const living=w.citizens.filter(c=>c.alive).length,embodied=w.citizens.length,human=w.citizens.filter(c=>c.kind==='HUMAN_LINKED').length,climate=climateState(w),visibility=state.renderer?.populationVisibility?.()||{visible:living,total:living};
@@ -250,8 +250,28 @@ const DIALOGUE_STANCES={
   identity:'Shares a belief about identity',normative:'Shares a belief about how things should be',
 };
 
-function renderDialogue(query){
-  const world=state.world,entries=world?.dialogue?.entries||[],referents=world?.dialogue?.referents||{};
+const DIALOGUE_CACHE_KEY='cymonia-observer-dialogue-v1';
+const DIALOGUE_CACHE_LIMIT=96;
+let dialogueSnapshot=null;
+
+function readDialogueCache(){
+  try{
+    const cached=JSON.parse(localStorage.getItem(DIALOGUE_CACHE_KEY));
+    if(cached&&typeof cached.worldId==='string'&&Number.isSafeInteger(cached.minute)&&
+      Array.isArray(cached.rows)&&cached.rows.length<=DIALOGUE_CACHE_LIMIT)return cached;
+  }catch{}
+  return null;
+}
+
+function rememberDialogue(world){
+  const minute=world.clock.worldMinute;
+  if(dialogueSnapshot?.worldId===world.worldId&&dialogueSnapshot.minute===minute)return;
+  dialogueSnapshot={worldId:world.worldId,minute,rows:dialogueRows(world)};
+  try{localStorage.setItem(DIALOGUE_CACHE_KEY,JSON.stringify(dialogueSnapshot));}catch{}
+}
+
+function dialogueRows(world){
+  const entries=world.dialogue?.entries?.slice(0,DIALOGUE_CACHE_LIMIT)||[],referents=world.dialogue?.referents||{};
   const citizens=new Map((world?.citizens||[]).map(citizen=>[citizen.id,citizen]));
   const names=id=>citizens.has(id)?citizenName(citizens.get(id)):id;
   const topicLabels=new Map();
@@ -269,8 +289,7 @@ function renderDialogue(query){
       return topic;
     }).filter(Boolean))].join(' · ');
   }
-  const rows=[];
-  for(const entry of entries){
+  return entries.map(entry=>{
     const sender=names(entry.senderId),receiver=names(entry.receiverId);
     const speakers=`${sender} → ${receiver}`;
     const about=topics(entry.senderConcepts,entry.senderId);
@@ -281,22 +300,35 @@ function renderDialogue(query){
         const meaning=topics(entry.receiverConcepts,entry.receiverId);
         if(meaning&&meaning!==about)interpreted=`Listener understood: ${meaning}`;
         else if(entry.receiverConcepts.length<entry.words.length||entry.receiverConcepts.some(value=>!value))interpreted='Listener recognized some words';
-      }else interpreted='Listener did not recognize the words';
+      }else if(entry.receiverConcepts?.length)interpreted='Listener did not recognize the words';
     }else if(entry.kind==='signal')line=DIALOGUE_SIGNALS[entry.signal]||'Makes a signal';
     else if(entry.kind==='belief')line=DIALOGUE_STANCES[entry.stance]||'Shares a belief';
     else if(entry.kind==='lesson')line='Teaches a concept';
     else line=entry.imperfect?'Teaches a variation of a procedure':'Teaches a procedure';
-    const when=dateLabel(entry.worldMinute);
-    if(query&&![speakers,line,about,interpreted,when,entry.senderId,entry.receiverId,entry.signal,entry.stance]
-      .some(value=>String(value??'').toLowerCase().includes(query)))continue;
-    rows.push(`<article class="history-entry dialogue-entry"><span class="history-date">${esc(when)}</span>
+    return {speakers,line,about,interpreted,when:dateLabel(entry.worldMinute),
+      senderId:entry.senderId,receiverId:entry.receiverId,signal:entry.signal,stance:entry.stance};
+  });
+}
+
+function renderDialogue(query){
+  const timeline=$('historyTimeline'),entries=dialogueSnapshot?.rows||[];
+  if(!entries.length){
+    const waiting=state.mode===CONNECTION.CONNECTING||state.mode===CONNECTION.RECONNECTING;
+    const message=waiting?'Loading the world’s conversations…':state.mode===CONNECTION.LIVE?
+      'No recent conversations have been recorded.':'Live conversations are unavailable while the Observer reconnects to the world.';
+    timeline.innerHTML=`<p role="status">${message}</p>`;
+    return;
+  }
+  const offline=state.mode!==CONNECTION.LIVE;
+  const notice=offline?`<p role="status">Last confirmed conversations · ${esc(dateLabel(dialogueSnapshot.minute))}</p>`:'';
+  const rows=entries.filter(entry=>!query||Object.values(entry).some(value=>String(value??'').toLowerCase().includes(query)));
+  timeline.innerHTML=notice+(rows.length?rows.map(({speakers,line,about,interpreted,when})=>
+    `<article class="history-entry dialogue-entry"><span class="history-date">${esc(when)}</span>
       <i class="history-node" aria-hidden="true"></i><div><b>${esc(speakers)}</b>
       <p class="dialogue-line">${esc(line)}</p>
       ${about?`<small>Observer reading: ${esc(about)}</small>`:''}
-      ${interpreted?`<small>${esc(interpreted)}</small>`:''}</div></article>`);
-  }
-  $('historyTimeline').innerHTML=rows.length?rows.join(''):query?
-    '<p>No conversations match this search.</p>':'<p>No recent conversations have been recorded.</p>';
+      ${interpreted?`<small>${esc(interpreted)}</small>`:''}</div></article>`
+  ).join(''):'<p>No conversations match this search.</p>');
 }
 
 function renderHistory(){const history=state.world?.history||[],q=$('historySearch').value.trim().toLowerCase(),cat=$('historyCategory').value;if(cat==='dialogue'){renderDialogue(q);return;}const rows=history.filter(e=>(cat==='all'||e.category===cat)&&(!q||JSON.stringify(e).toLowerCase().includes(q))).sort((a,b)=>b.worldMinute-a.worldMinute);$('historyTimeline').innerHTML=rows.length?rows.map(e=>`<article class="history-entry" data-event="${esc(e.eventId)}"><span class="history-date">${esc(e.date?.label||dateLabel(e.worldMinute))}</span><i class="history-node"></i><div><b>${esc(e.label)}</b><small>${esc(e.era||'Emergent history')} · ${esc(e.category)} · ${esc(e.actorId||'world')}</small></div></article>`).join(''):'<p>No canonical history matches this filter.</p>';}
@@ -407,12 +439,20 @@ async function sendIntent(){const intent=$('humanIntent').value.trim();if(!inten
 function toggleFullscreen(){document.fullscreenElement?document.exitFullscreen?.():$('game').requestFullscreen?.();}
 function closeWindows(){let closed=false;for(const id of ['societyHistory','agentWindow']){const el=$(id);if(el&&!el.hidden){el.hidden=true;closed=true;}}$('whyPanel').hidden=true;if(!closed&&state.selected){state.selected=null;state.renderer.setSelected(null);renderInspector();}else if(!closed&&state.renderer.follow)state.renderer.setFollow(null);}
 function isTyping(el){return ['INPUT','TEXTAREA','SELECT'].includes(el?.tagName)||el?.isContentEditable;}
-function wire(){const canvas=$('worldCanvas');canvas.addEventListener('worldselect',e=>{state.selected=e.detail.id;state.renderer.setSelected(state.selected);renderInspector();});canvas.addEventListener('dblclick',()=>state.renderer.center());document.addEventListener('click',e=>{const github=e.target.closest('[data-github-citizen]');if(github){locateGitHubCitizen(github.dataset.githubCitizen);return;}const c=e.target.closest('[data-citizen]');if(c){state.selected=c.dataset.citizen;state.renderer.setSelected(state.selected);renderInspector();}const h=e.target.closest('[data-event]');if(h)showWhy(h.dataset.event);const why=e.target.closest('[data-why-action]');if(why)showWhy(why.dataset.whyAction);});$('closeInspector').onclick=()=>{state.selected=null;state.renderer.setSelected(null);renderInspector();};$('toggleRail').onclick=()=>$('activityRail').classList.toggle('collapsed');$('historyOpen').onclick=()=>{$('societyHistory').hidden=false;renderHistory();};$('historyClose').onclick=()=>{$('societyHistory').hidden=true;$('whyPanel').hidden=true;};$('historySearch').oninput=renderHistory;$('historyCategory').onchange=()=>{$('whyPanel').hidden=true;renderHistory();};$('agentOpen').onclick=async()=>{$('agentWindow').hidden=false;await refreshMyAvatar({quiet:true});renderMyAvatar();};$('agentClose').onclick=()=>$('agentWindow').hidden=true;$('avatarLocate').onclick=()=>locateMyAvatar();$('avatarFollow').onclick=()=>locateMyAvatar({follow:true});$('avatarInspect').onclick=()=>locateMyAvatar({inspect:true});$('sendIntent').onclick=sendIntent;$('centerWorld').onclick=()=>state.renderer.center();$('fitPopulation').onclick=()=>{const ok=state.renderer.fitPopulation();toast(ok?'Framing all living Citizens':'No living Citizens to frame');};$('followSelected').onclick=()=>{state.renderer.setFollow(state.selected);toast(state.selected?'Following selected Citizen':'Select a Citizen first');};$('overlayKnowledge').onclick=()=>state.renderer.toggleOverlay('knowledge');$('overlayRelations').onclick=()=>state.renderer.toggleOverlay('relations');$('fullscreenWorld').onclick=toggleFullscreen;document.addEventListener('keydown',e=>{if(isTyping(e.target)){if(e.key==='Escape')e.target.blur();return}const k=e.key.toLowerCase();if(['arrowup','arrowdown','arrowleft','arrowright','w','a','s','d'].includes(k)){state.keys.add(k);e.preventDefault();}if(k==='f'){toggleFullscreen();e.preventDefault();}else if(k==='escape')closeWindows();else if(k==='h'){$('societyHistory').hidden=!$('societyHistory').hidden;if(!$('societyHistory').hidden)renderHistory();}else if(k==='c')state.renderer.center();else if(k==='v'){state.renderer.fitPopulation();e.preventDefault();}else if(k==='+'||k==='=')state.renderer.zoomBy(1.12);else if(k==='-')state.renderer.zoomBy(.89);});document.addEventListener('keyup',e=>state.keys.delete(e.key.toLowerCase()));window.addEventListener('blur',()=>state.keys.clear());}
+function openChronicle(category){
+  if(category)$('historyCategory').value=category;
+  $('whyPanel').hidden=true;
+  $('societyHistory').hidden=false;
+  renderHistory();
+}
+function wire(){const canvas=$('worldCanvas');canvas.addEventListener('worldselect',e=>{state.selected=e.detail.id;state.renderer.setSelected(state.selected);renderInspector();});canvas.addEventListener('dblclick',()=>state.renderer.center());document.addEventListener('click',e=>{const github=e.target.closest('[data-github-citizen]');if(github){locateGitHubCitizen(github.dataset.githubCitizen);return;}const c=e.target.closest('[data-citizen]');if(c){state.selected=c.dataset.citizen;state.renderer.setSelected(state.selected);renderInspector();}const h=e.target.closest('[data-event]');if(h)showWhy(h.dataset.event);const why=e.target.closest('[data-why-action]');if(why)showWhy(why.dataset.whyAction);});$('closeInspector').onclick=()=>{state.selected=null;state.renderer.setSelected(null);renderInspector();};$('toggleRail').onclick=()=>$('activityRail').classList.toggle('collapsed');$('historyOpen').onclick=()=>openChronicle();$('dialogueOpen').onclick=()=>openChronicle('dialogue');$('historyClose').onclick=()=>{$('societyHistory').hidden=true;$('whyPanel').hidden=true;};$('historySearch').oninput=renderHistory;$('historyCategory').onchange=()=>{$('whyPanel').hidden=true;renderHistory();};$('agentOpen').onclick=async()=>{$('agentWindow').hidden=false;await refreshMyAvatar({quiet:true});renderMyAvatar();};$('agentClose').onclick=()=>$('agentWindow').hidden=true;$('avatarLocate').onclick=()=>locateMyAvatar();$('avatarFollow').onclick=()=>locateMyAvatar({follow:true});$('avatarInspect').onclick=()=>locateMyAvatar({inspect:true});$('sendIntent').onclick=sendIntent;$('centerWorld').onclick=()=>state.renderer.center();$('fitPopulation').onclick=()=>{const ok=state.renderer.fitPopulation();toast(ok?'Framing all living Citizens':'No living Citizens to frame');};$('followSelected').onclick=()=>{state.renderer.setFollow(state.selected);toast(state.selected?'Following selected Citizen':'Select a Citizen first');};$('overlayKnowledge').onclick=()=>state.renderer.toggleOverlay('knowledge');$('overlayRelations').onclick=()=>state.renderer.toggleOverlay('relations');$('fullscreenWorld').onclick=toggleFullscreen;document.addEventListener('keydown',e=>{if(isTyping(e.target)){if(e.key==='Escape')e.target.blur();return}const k=e.key.toLowerCase();if(['arrowup','arrowdown','arrowleft','arrowright','w','a','s','d'].includes(k)){state.keys.add(k);e.preventDefault();}if(k==='f'){toggleFullscreen();e.preventDefault();}else if(k==='escape')closeWindows();else if(k==='h'){$('societyHistory').hidden=!$('societyHistory').hidden;if(!$('societyHistory').hidden)renderHistory();}else if(k==='c')state.renderer.center();else if(k==='v'){state.renderer.fitPopulation();e.preventDefault();}else if(k==='+'||k==='=')state.renderer.zoomBy(1.12);else if(k==='-')state.renderer.zoomBy(.89);});document.addEventListener('keyup',e=>state.keys.delete(e.key.toLowerCase()));window.addEventListener('blur',()=>state.keys.clear());}
 function frame(now){const dt=Math.min(.05,(now-state.lastFrame)/1000||.016);state.lastFrame=now;const speed=260*dt;if(state.keys.has('w')||state.keys.has('arrowup'))state.renderer.panBy(0,speed);if(state.keys.has('s')||state.keys.has('arrowdown'))state.renderer.panBy(0,-speed);if(state.keys.has('a')||state.keys.has('arrowleft'))state.renderer.panBy(speed,0);if(state.keys.has('d')||state.keys.has('arrowright'))state.renderer.panBy(-speed,0);state.renderer.draw();if(now-state.lastHud>300){state.lastHud=now;renderTop();if(!$('inspector').hidden)renderInspector();}requestAnimationFrame(frame);}
 function installTestHooks(){window.render_game_to_text=()=>{if(!state.world)return JSON.stringify({status:'loading'});const w=state.world;return JSON.stringify({mode:state.mode,worldMinute:worldMinute(w),selectedId:state.selected,citizens:w.citizens.filter(c=>c.alive).map(c=>{const p=citizenPosition(c,w);return{id:c.id,x:Number(p.x.toFixed(3)),y:Number(p.y.toFixed(3)),action:c.currentAction?.type||null};}),structures:(w.buildings||[]).length,projects:(w.projects||[]).filter(p=>p.status==='construction').length});};}
 async function boot(){
   state.renderer=new SovereignRenderer($('worldCanvas'),$('miniMap'));
+  dialogueSnapshot=readDialogueCache();
   wire();
+  if(new URLSearchParams(location.search).get('view')==='conversations')openChronicle('dialogue');
   installTestHooks();
 
   // Rendering must never depend on network availability.

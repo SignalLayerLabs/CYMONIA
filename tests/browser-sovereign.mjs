@@ -273,6 +273,7 @@ try {
     {...structuredClone(liveWorld.citizens[0]),id:'human:dead',kind:'HUMAN_LINKED',observerDisplayName:'Past member',alive:false,deathWorldMinute:30,currentAction:null}
   );
   liveWorld.resourceDeposits.push({id:'water-dialogue',type:'water',quantity:2,position:{x:12,y:12}});
+  liveWorld.clock.worldMinute++;
   liveWorld.dialogue={
     entries:[
       {eventId:'dialogue:signal',worldMinute:20,senderId:'human:living',receiverId:'genesis:001',kind:'signal',signal:'danger'},
@@ -299,8 +300,8 @@ try {
   assert.equal(JSON.parse(await page.evaluate(()=>window.render_game_to_text())).selectedId,'human:dead');
   await page.locator('#closeInspector').click();
 
-  await page.locator('#historyOpen').click();
-  await page.locator('#historyCategory').selectOption({label:'Conversations'});
+  await page.locator('#dialogueOpen').click();
+  assert.equal(await page.locator('#historyCategory').inputValue(),'dialogue');
   const dialogue=page.locator('#historyTimeline .dialogue-entry');
   assert.equal(await dialogue.count(),2);
   assert.match(await dialogue.first().innerText(),/GitHub <member> → Citizen 001[\s\S]*Warns of danger/);
@@ -334,6 +335,12 @@ try {
   await page.locator('#historyCategory').selectOption('dialogue');
   assert.ok(await dialogue.first().isVisible());
   assert.equal(await page.locator('#historyTimeline').evaluate(element=>element.scrollWidth>element.clientWidth),false);
+
+  await page.route('**/api/v2/state',route=>route.fulfill({status:503,body:'World unavailable'}));
+  await page.goto(`${url}/?view=conversations`,{waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>document.querySelector('.truth-badge')?.dataset.mode==='REPLAY');
+  assert.equal(await dialogue.count(),2);
+  assert.match(await page.locator('#historyTimeline [role="status"]').innerText(),/Last confirmed conversations/);
 
   assert.deepEqual(
     errors,

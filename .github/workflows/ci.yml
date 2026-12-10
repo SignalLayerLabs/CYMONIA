@@ -73,14 +73,6 @@ jobs:
         run: npm install --no-save wrangler@4
       - name: Deploy canonical Durable Object world
         run: npx wrangler deploy --config wrangler.world.toml
-      - name: Wake canonical heartbeat after deploy
-        run: |
-          for i in $(seq 1 20); do
-            curl --max-time 60 -fsS https://cymonia.pages.dev/api/v2/health -o /tmp/cymonia-post-worker-health.json 2>/dev/null || true
-            node -e "const fs=require('fs');try{const h=JSON.parse(fs.readFileSync('/tmp/cymonia-post-worker-health.json'));process.exit(h.ok&&h.service==='cymonia-sovereign-world'&&Number.isFinite(h.world_minute)?0:1)}catch{process.exit(1)}" && break
-            sleep 2
-          done
-          node -e "const fs=require('fs');const h=JSON.parse(fs.readFileSync('/tmp/cymonia-post-worker-health.json'));if(!h.ok)process.exit(1);console.log({world_minute:h.world_minute,heartbeat:h.heartbeat,lag_world_minutes:h.lag_world_minutes})"
 
   deploy-pages:
     name: Deploy Observer Pages
@@ -104,6 +96,14 @@ jobs:
         run: node scripts/build_sovereign_genesis.mjs
       - name: Deploy game-only Observer
         run: npx wrangler pages deploy site --project-name cymonia --branch main --commit-hash "$GITHUB_SHA"
+      - name: Wait for canonical heartbeat after publishing the Observer
+        run: |
+          for i in $(seq 1 20); do
+            curl --max-time 60 -fsS https://cymonia.pages.dev/api/v2/health -o /tmp/cymonia-post-worker-health.json 2>/dev/null || true
+            node -e "const fs=require('fs');try{const h=JSON.parse(fs.readFileSync('/tmp/cymonia-post-worker-health.json'));process.exit(h.ok&&h.service==='cymonia-sovereign-world'&&Number.isFinite(h.world_minute)?0:1)}catch{process.exit(1)}" && break
+            sleep 2
+          done
+          node -e "const fs=require('fs');const h=JSON.parse(fs.readFileSync('/tmp/cymonia-post-worker-health.json'));if(!h.ok)process.exit(1);console.log({world_minute:h.world_minute,heartbeat:h.heartbeat,lag_world_minutes:h.lag_world_minutes})"
       - name: Verify autonomous advancement without Observer requests
         run: node scripts/verify_autonomous_world.mjs
       - name: Verify canonical state advances in production

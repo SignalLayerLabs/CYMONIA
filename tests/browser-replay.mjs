@@ -31,7 +31,7 @@ await page.route('**/api/v2/state',async route=>{
 });
 
 try{
-  await page.goto(`${url}/`,{
+  await page.goto(`${url}/?view=conversations`,{
     waitUntil:'domcontentloaded',
     timeout:15000
   });
@@ -80,6 +80,9 @@ try{
     };
   });
 
+  assert.ok(await page.locator('#societyHistory').isVisible());
+  assert.equal(await page.locator('#historyCategory').inputValue(),'dialogue');
+  assert.match(await page.locator('#historyTimeline').innerText(),/Live conversations are unavailable/);
   assert.equal(result.population,'100');
   assert.equal(result.mode,'REPLAY');
   assert.equal(result.rendered.mode,'REPLAY');
