@@ -19,6 +19,6 @@ export function shareBelief(world,sender,receiver,beliefId,at=world.clock.worldM
   const belief=(sender.beliefs||[]).find(b=>b.id===beliefId);if(!belief)throw new Error('belief_not_found');
   for(const concept of belief.conceptIds)if(!knows(receiver,concept))learn(receiver,concept,{kind:'communication',from:sender.id,evidence:{beliefId}},Math.max(.2,belief.confidence*.55),at);
   const copy=adoptBelief(world,receiver,{stanceCode:belief.stanceCode,conceptIds:belief.conceptIds,confidence:belief.confidence*.72},{kind:'communication',from:sender.id,beliefId},at);
-  appendEvent(world,'BELIEF_SHARED',sender.id,{receiverId:receiver.id,beliefId,receiverBeliefId:copy.id},[beliefId],at);
+  appendEvent(world,'BELIEF_SHARED',sender.id,{receiverId:receiver.id,beliefId,receiverBeliefId:copy.id,stanceCode:belief.stanceCode,conceptIds:[...belief.conceptIds]},[beliefId],at);
   return copy;
 }
