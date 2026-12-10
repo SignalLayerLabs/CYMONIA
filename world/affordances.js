@@ -10,7 +10,7 @@ import {constructionDemand,nightPressure,rememberedCrowding,structureUseSummary}
 import {grievancePressure,strongestGrievance} from './destruction.js';
 import {attendedConcepts,knowledgeForEntity as storedKnowledgeForEntity} from './knowledge-storage.js';
 import {procedureProposal} from './procedures.js';
-import {availablePrograms,programAuthorshipSource} from './programming.js';
+import {availablePrograms,programAuthorshipSource,workshopOpportunity,workshopProgram} from './programming.js';
 import {neuralActivations,neuralPreference,neuralScratch} from './neural-brain.js';
 
 const clamp01=value=>Math.max(0,Math.min(1,Number(value)||0));
@@ -260,9 +260,9 @@ export function constructionOpportunity(world,citizen,at=world.clock.worldMinute
   return null;
 }
 
-export function enumerateAffordances(world,citizen,at=world.clock.worldMinute){
+export function enumerateAffordances(world,citizen,at=world.clock.worldMinute,inventory){
   if(!citizen?.alive||citizen.currentActionId)return [];
-  const candidates=[],held=heldObjects(world,citizen);
+  const candidates=[],held=inventory??heldObjects(world,citizen);
   const heldAttention=attentionWindow(held,12,citizen,at);
   const heldFacts=new Map(heldAttention.map(object=>[object.id,knowledgeForEntity(citizen,object.id)]));
   const materialStock=new Map();
@@ -440,7 +440,7 @@ function scoreCandidate(citizen,candidate,at,{state,persistent,desired,activatio
   const actionAligned=actions.some(action=>desired.has(action.type));
   const partnerAligned=Boolean(persistent?.partnerIds?.includes(candidate.targetId));
   const conceptAligned=Boolean(persistent?.focus&&(candidate.proposal.concepts||[]).includes(persistent.focus));
-  const intentFamilies={explore:['explore'],understand:['experiment','transform'],share:['communicate','teach','transfer'],cooperate:['cooperate','transfer','communicate','build'],care:['care'],construct:['build','gather','transform'],adapt:['explore','experiment','transform']};
+  const intentFamilies={explore:['explore'],understand:['experiment','transform'],share:['communicate','teach','transfer'],cooperate:['cooperate','transfer','communicate','build'],care:['care'],construct:['build','gather','transform','workshop'],adapt:['explore','experiment','transform']};
   const intentAligned=Boolean(persistent&&intentFamilies[persistent.intent]?.includes(candidate.family));
   const strategy=actionAligned||partnerAligned||conceptAligned||intentAligned?1:0;
   const candidateCooldown=Number(state.cooldowns?.[candidate.key]?.untilWorldMinute||0)>at;
@@ -473,8 +473,24 @@ function stableCandidateOrder(world,citizen,a,b,at){
 }
 
 export function chooseAffordance(world,citizen,at=world.clock.worldMinute,{includeProgram=false,accept=null}={}){
-  const candidates=enumerateAffordances(world,citizen,at);
+  if(!citizen?.alive||citizen.currentActionId)return null;
+  const inventory=heldObjects(world,citizen);
+  const candidates=enumerateAffordances(world,citizen,at,inventory);
   if(!candidates.length)return null;
+  const device=includeProgram?workshopProgram(world,citizen,at,constructionOpportunity,inventory):null;
+  if(device){
+    const action=device.actions.at(-1),utility=action.type==='REST'?.14:.43;
+    candidates.push({family:'program-run',key:`device:${device.programId}`,targetId:action.targetId,
+      utility:utility+device.reuseValue,effort:clamp01(device.actions.reduce((sum,item)=>sum+item.durationMinutes,0)/180),
+      proposal:device});
+  }
+  const invention=includeProgram?workshopOpportunity(world,citizen,at,inventory):null;
+  if(invention){
+    candidates.push({family:'workshop',key:'workshop:invent',utility:.44+clamp01(citizen.psychology?.confidence)*.2,
+      effort:.13,novelty:.7,knowledgeGap:.5,proposal:proposal('workshop',[],[
+        {type:'WORKSHOP',durationMinutes:30,purpose:'construct',payload:invention}
+      ])});
+  }
   const routines=includeProgram?availablePrograms(world,citizen,at,hash32(`${citizen.id}|${at}`),constructionOpportunity):[];
   let considered=0;
   for(const routine of routines){

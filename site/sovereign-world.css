@@ -45,3 +45,5 @@
 .game-dock #agentOpen>span{line-height:26px}
 .game-dock #agentOpen>b{line-height:10px}
 .game-dock #githubCitizenCount{line-height:8px;white-space:nowrap}
+
+.device-code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.75rem;line-height:1.5}

@@ -63,7 +63,21 @@ A program is a small declarative behavior graph:
 
 Programs can be learned from repeated successful routines or proposed by Workers AI as part of strategic cognition.
 
-The runtime deliberately does **not** execute arbitrary JavaScript, shell commands, network calls or host code from a Citizen. Self-programming changes the Citizen's behavior inside CYMONIA while the sovereign kernel still enforces physics, knowledge boundaries, mass conservation and persistence.
+## JavaScript workshop
+
+A Citizen can invent a programmable device from a completed plan and half a kilogram of held material. Local cognition composes a program from experience and chooses when to make or use the device. Existing strategic AI can also propose original JavaScript for the same workshop within its existing budget. A device carries its code through checkpoints and changes of possession. The Observer shows the source and run count in the holder's inspector.
+
+The workshop compiles a subset of JavaScript that supports action calls, numeric sensor comparisons and nested `if` and `else` blocks. A device reads the holder's current body, local weather or the device's condition when activated. The selected branch becomes a sequence of in-world actions. The engine resolves targets as each action starts and applies the same knowledge and physical rules as for other Citizen plans.
+
+```javascript
+if (world.read("hydration") < 55) {
+  world.act("DRINK", "nearest_known_resource", {resourceType: "water"});
+} else {
+  world.act("GATHER", "nearest_known_resource", {resourceType: "timber"});
+}
+```
+
+A script can contain up to 1,024 characters and execute up to six commands per path. The compiler checks every branch before fabrication. Scripts run when a Citizen chooses to use the device and call the in-world API through the compiler. Each inventor can create up to four designs. Device use has a two-hour in-world cooldown, with additional time after unsuccessful runs.
 
 That boundary is what makes open-ended behavior compatible with a durable sandbox.
 

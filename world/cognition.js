@@ -7,24 +7,28 @@ import {observeObject,resourceConceptId,structureConceptId,sensoryEvidence} from
 import {objectMass} from './materials.js';
 import {adoptBelief} from './beliefs.js';
 import {chooseAffordance,constructionOpportunity} from './affordances.js';
-import {bindProgramInstruction,recordProgramRun,programSummary} from './programming.js';
+import {bindProgramInstruction,recordProgramRun,programSummary,programForCitizen,validateWorkshop,workshopOpportunity} from './programming.js';
 import {nearestDryLandPoint,isSleepUnsafeTerrainKind,terrainAt} from './terrain.js';
 import {validatePhysicalAction,cleanPhysicalPayload} from './physical-actions.js';
 import {procedureSummary} from './procedures.js';
+
+const WORKSHOP_DRAFT_INSTRUCTIONS=`To invent a device, add workshopDraft with the supplied sourcePlanId and materialId, a name of at most 48 characters, and a code string of at most 1024 characters. Use commands like world.act("GATHER", "nearest_known_resource", {resourceType: "timber"}); with at most six commands per path. Use the same action and selector pairs as for routines, with world.act("BUILD", "known_project") also available. Use if (world.read("rain") >= 0.4) { ... } else { ... } to branch on rain, temperature, hydration, calories, health, sleepPressure, or deviceCondition. Ground the purpose in the Citizen's experience.`;
 
 function heldObjects(world,citizen){return world.objects.filter(o=>o.holderId===citizen.id&&o.quantity>0);}
 export function buildCognitiveContext(world,citizen,at=world.clock.worldMinute){
   const nearbyCitizens=world.citizens.filter(other=>other.id!==citizen.id&&other.alive&&Math.hypot(other.position.x-citizen.position.x,other.position.y-citizen.position.y)<=10&&knowsEntity(citizen,other.id)).slice(0,12).map(other=>({id:other.id,selfName:other.selfName}));
   const knownResources=world.resourceDeposits.filter(deposit=>knowsEntity(citizen,deposit.id)&&knows(citizen,resourceConceptId(deposit))).slice(0,12).map(deposit=>({entityId:deposit.id,conceptId:resourceConceptId(deposit),position:deposit.position,evidence:sensoryEvidence(deposit)}));
-  const possessions=heldObjects(world,citizen).slice(0,12).map(object=>({id:object.id,kind:object.kind,massKg:objectMass(object),quantity:object.quantity,provenanceType:object.provenance?.type||null}));
+  const held=heldObjects(world,citizen);
+  const possessions=held.slice(0,12).map(object=>({id:object.id,kind:object.kind,massKg:objectMass(object),quantity:object.quantity,provenanceType:object.provenance?.type||null}));
   const projects=world.projects.filter(project=>project.status==='construction'&&(project.initiatorId===citizen.id||knowsEntity(citizen,project.id))).slice(0,8).map(project=>({id:project.id,position:project.site,progress:project.workRequiredMinutes?Math.round(project.workDoneMinutes/project.workRequiredMinutes*100):0}));
   const knownStructures=[...(world.buildings||[]),...(world.objects||[]).filter(object=>object.kind==='temporary_shelter'&&object.quantity>0)].filter(entity=>knowsEntity(citizen,entity.id)&&knows(citizen,structureConceptId(entity))).slice(0,12).map(entity=>({entityId:entity.id,conceptId:structureConceptId(entity),position:entity.position,physicalEvidence:{boundedCover:true,thermalProtection:Number(entity.properties?.thermalProtection??entity.protection?.thermal??.5)}}));
   const activeGoal=citizen.activeGoal?.kind==='strategy-v1'?{kind:'strategy-v1',focus:citizen.activeGoal.focus||null,intent:citizen.activeGoal.intent,actionBias:(citizen.activeGoal.actionBias||[]).slice(0,8),partnerIds:(citizen.activeGoal.partnerIds||[]).slice(0,6),successSignals:(citizen.activeGoal.successSignals||[]).slice(0,8),expiresWorldMinute:citizen.activeGoal.expiresWorldMinute}:citizen.activeGoal?{concepts:(citizen.activeGoal.concepts||[]).slice(0,12),actionTypes:(citizen.activeGoal.actionTypes||[]).slice(0,8)}:null;
-  return {worldMinute:at,self:{id:citizen.id,body:{hydration:citizen.body.hydration,calories:citizen.body.calories,sleepPressure:citizen.body.sleepPressure,health:citizen.body.health},position:citizen.position,psychology:citizen.psychology,activeGoal,programs:programSummary(citizen).slice(-8),procedures:procedureSummary(world,citizen).filter(p=>p.active).slice(-8)},knowledge:recentKnowledge(citizen,32).map(entry=>({id:entry.concept,confidence:entry.confidence,evidence:(entry.provenance||[]).map(source=>source.evidence).filter(Boolean).slice(-3)})),memories:citizen.memories.slice(-12).map(memory=>({kind:memory.kind,content:memory.content,confidence:memory.confidence})),knownEntities:nearbyCitizens,knownResources,knownStructures,possessions,projects,relationships:Object.fromEntries(Object.entries(citizen.relationships).filter(([id])=>knowsEntity(citizen,id)).slice(0,12)),beliefs:(citizen.beliefs||[]).slice(-12).map(belief=>({id:belief.id,stanceCode:belief.stanceCode,conceptIds:belief.conceptIds,confidence:belief.confidence})),externalDirection:world.privateHumanIntents[citizen.id]?.intent||null};
+  const workshop=workshopOpportunity(world,citizen,at,held);
+  return {...(workshop?{workshop:{...workshop,instructions:WORKSHOP_DRAFT_INSTRUCTIONS}}:{}),worldMinute:at,self:{id:citizen.id,body:{hydration:citizen.body.hydration,calories:citizen.body.calories,sleepPressure:citizen.body.sleepPressure,health:citizen.body.health},position:citizen.position,psychology:citizen.psychology,activeGoal,programs:programSummary(citizen).slice(-8),procedures:procedureSummary(world,citizen).filter(p=>p.active).slice(-8)},knowledge:recentKnowledge(citizen,32).map(entry=>({id:entry.concept,confidence:entry.confidence,evidence:(entry.provenance||[]).map(source=>source.evidence).filter(Boolean).slice(-3)})),memories:citizen.memories.slice(-12).map(memory=>({kind:memory.kind,content:memory.content,confidence:memory.confidence})),knownEntities:nearbyCitizens,knownResources,knownStructures,possessions,projects,relationships:Object.fromEntries(Object.entries(citizen.relationships).filter(([id])=>knowsEntity(citizen,id)).slice(0,12)),beliefs:(citizen.beliefs||[]).slice(-12).map(belief=>({id:belief.id,stanceCode:belief.stanceCode,conceptIds:belief.conceptIds,confidence:belief.confidence})),externalDirection:world.privateHumanIntents[citizen.id]?.intent||null};
 }
 
 function validateBeliefUpdates(citizen,proposal){for(const b of proposal?.beliefUpdates||[]){for(const concept of b.conceptIds||[])if(!knows(citizen,concept))return {ok:false,reason:`unknown_concept:${concept}`};}return {ok:true};}
-function validatePayload(world,citizen,a){let held;const holds=id=>(held??=new Set(heldObjects(world,citizen).map(o=>o.id))).has(id);const p=a.payload||{};const physical=validatePhysicalAction(world,citizen,a);if(!physical.ok)return physical;if(a.type==='DROP'&&p.objectId&&!holds(p.objectId))return {ok:false,reason:`object_not_held:${p.objectId}`};if(a.type==='REPAIR'&&p.materialObjectId&&!holds(p.materialObjectId))return {ok:false,reason:`repair_material_not_held:${p.materialObjectId}`};if(['BUILD','ASSEMBLE','CUT','DIG','HEAT','COOL','MIX'].includes(a.type)){for(const id of p.inputObjectIds||p.transformation?.inputObjectIds||[])if(!holds(id))return {ok:false,reason:`object_not_held:${id}`};}if(a.type==='TRANSFER'&&p.objectId&&!holds(p.objectId))return {ok:false,reason:`object_not_held:${p.objectId}`};if(['TEACH','COMMUNICATE','PROMISE','CLAIM'].includes(a.type)){for(const c of [p.concept,...(p.conceptIds||[]),p.purposeConcept,p.ruleConcept].filter(Boolean))if(!knows(citizen,c))return {ok:false,reason:`unknown_concept:${c}`};}if(a.type==='COMMUNICATE'&&p.beliefId&&!(citizen.beliefs||[]).some(b=>b.id===p.beliefId))return {ok:false,reason:`belief_not_held:${p.beliefId}`};return {ok:true};}
+function validatePayload(world,citizen,a){let held;const holds=id=>(held??=new Set(heldObjects(world,citizen).map(o=>o.id))).has(id);const p=a.payload||{};if(a.type==='WORKSHOP')return validateWorkshop(world,citizen,p,world.clock.worldMinute);const physical=validatePhysicalAction(world,citizen,a);if(!physical.ok)return physical;if(a.type==='DROP'&&p.objectId&&!holds(p.objectId))return {ok:false,reason:`object_not_held:${p.objectId}`};if(a.type==='REPAIR'&&p.materialObjectId&&!holds(p.materialObjectId))return {ok:false,reason:`repair_material_not_held:${p.materialObjectId}`};if(['BUILD','ASSEMBLE','CUT','DIG','HEAT','COOL','MIX'].includes(a.type)){for(const id of p.inputObjectIds||p.transformation?.inputObjectIds||[])if(!holds(id))return {ok:false,reason:`object_not_held:${id}`};}if(a.type==='TRANSFER'&&p.objectId&&!holds(p.objectId))return {ok:false,reason:`object_not_held:${p.objectId}`};if(['TEACH','COMMUNICATE','PROMISE','CLAIM'].includes(a.type)){for(const c of [p.concept,...(p.conceptIds||[]),p.purposeConcept,p.ruleConcept].filter(Boolean))if(!knows(citizen,c))return {ok:false,reason:`unknown_concept:${c}`};}if(a.type==='COMMUNICATE'&&p.beliefId&&!(citizen.beliefs||[]).some(b=>b.id===p.beliefId))return {ok:false,reason:`belief_not_held:${p.beliefId}`};return {ok:true};}
 export function validateCognitiveProposal(world,citizen,proposal){if(!proposal||typeof proposal!=='object')return {ok:false,reason:'proposal_invalid'};const knowledge=validateProposalKnowledge(world,citizen,proposal);if(!knowledge.ok)return knowledge;const beliefs=validateBeliefUpdates(citizen,proposal);if(!beliefs.ok)return beliefs;if(!Array.isArray(proposal.actions))return {ok:false,reason:'actions_required'};for(const a of proposal.actions){if(!ACTION_TYPES.has(a.type))return {ok:false,reason:`action_invalid:${a.type}`};if(a.targetId&&a.targetId!==citizen.id&&!knowsEntity(citizen,a.targetId)&&!world.projects.some(p=>p.id===a.targetId&&p.initiatorId===citizen.id))return {ok:false,reason:`unknown_target:${a.targetId}`};const pv=validatePayload(world,citizen,a);if(!pv.ok)return pv;}return {ok:true};}
 function preparePlannedAction(world,citizen,plan,action){
   if(action?.type!=='SLEEP')return action;
@@ -54,11 +58,12 @@ export function applyAcceptedPlan(world,citizen,proposal,at=world.clock.worldMin
     concepts:[...(proposal.concepts||[])],actions:proposal.actions,status:'active',cursor:0,
     source:proposal.source||'cognition',affordanceFamily:proposal.affordanceFamily||null};
   if(plan.source==='self-program'){
-    const program=citizen.programs?.find(item=>item.id===proposal.programId);
+    const program=programForCitizen(world,citizen,proposal.programId);
     if(program){
       plan.programId=program.id;
       if(program.binding==='live'&&proposal.programRun){
-        plan.programRun={steps:structuredClone(program.steps),nextStep:proposal.programRun.nextStep,attempt:1};
+        plan.programRun={steps:structuredClone(program.steps||proposal.programRun.steps),nextStep:proposal.programRun.nextStep,attempt:1};
+        if(program.language)plan.workshopDevice=true;
       }
     }
   }
@@ -71,10 +76,8 @@ export function applyAcceptedPlan(world,citizen,proposal,at=world.clock.worldMin
   if(plan.actions.length){
     const action=preparePlannedAction(world,citizen,plan,plan.actions[0]);
     startAction(world,citizen,{...action,planId:plan.id,durationMinutes:action.durationMinutes||10},at);
-    if(proposal.neuralActivation){
-      plan.neuralActivation=proposal.neuralActivation;
-      if(plan.programId)recordProgramRun(world,citizen,proposal,at);
-    }
+    if(proposal.neuralActivation)plan.neuralActivation=proposal.neuralActivation;
+    if(plan.programId&&(proposal.neuralActivation||plan.workshopDevice))recordProgramRun(world,citizen,proposal,at);
   }else plan.status='completed';
   return plan;
 }

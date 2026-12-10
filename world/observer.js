@@ -79,6 +79,7 @@ export function classifyHistory(world){
     else if(e.type==='PROCEDURE_TRANSMITTED'||e.type==='PROCEDURE_LEARNED'){label='Physical procedure knowledge is transmitted';category='knowledge';}
     else if(e.type==='PROCEDURE_LOST'||e.type==='PROCEDURE_KNOWLEDGE_FORGOTTEN'){label='Physical procedure knowledge is lost';category='knowledge';}
     else if(e.type==='PROCEDURE_ATTEMPT_FAILED'){label='A procedure attempt contradicts expectations';category='knowledge';}
+    else if(e.type==='DEVICE_INVENTED'){label='A Citizen invents a programmable device';category='knowledge';}
     else if(e.type==='PROGRAM_CREATED'){label='A Citizen creates a persistent behavioral program';category='knowledge';}
     else continue;
     entries.push(baseEntry(world,e,label,category));

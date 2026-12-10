@@ -162,9 +162,7 @@ Damaged structures can be repaired with real material mass. Debris can be percei
 
 Trees/timber, food plants, stone, clay and ore patches can be damaged. Heavy destruction leaves environmental scars that recover slowly and suppress nearby renewable-resource recovery.
 
-Citizens can also persist **in-world behavioral programs**. These are bounded declarative routines with triggers, selectors and canonical action steps. They can be learned from repeated successful routines or proposed by Workers AI as strategic cognition.
-
-Self-programming never executes arbitrary host JavaScript, shell commands or network calls. Citizens can change their own behavior inside the world, while the sovereign kernel still decides what is physically and epistemically valid.
+Citizens can persist **in-world behavioral programs** and invent **physical programmable devices**. They learn routines from their experiences and write device code in a self-contained JavaScript workshop. Devices can read world conditions and request actions such as gathering, repair or construction. The sovereign kernel checks physical feasibility and knowledge for every action.
 
 See **[Destruction and self-programming](docs/design/destruction-and-self-programming.md)**.
 
