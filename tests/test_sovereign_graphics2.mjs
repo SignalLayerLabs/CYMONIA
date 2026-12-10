@@ -60,6 +60,16 @@ test('context uses canonical holders, targets, tools and heat rather than fabric
   assert.equal(visuals.actionVisualContext(c,w).held,null);
 });
 
+test('ordinary inventory never draws a box in front of a citizen',()=>{
+  const citizen={id:'actor',position:{x:4,y:8}};
+  const world={citizens:[citizen],objects:[{id:'ore',holderId:citizen.id,quantity:1,material:'ore'}]};
+  for(const type of ['MOVE','REST','WORKSHOP','CARRY']){
+    citizen.currentAction={type};
+    const shapes=visuals.actionContextShapes(visuals.actionVisualContext(citizen,world),0);
+    assert.deepEqual(shapes.map(shape=>shape.kind),type==='CARRY'?['ellipse']:[]);
+  }
+});
+
 test('ground artifacts and canonical debris are visible, carried items are excluded, condition invalidates cache',()=>{
   const w={objects:[{id:'ore',kind:'resource',material:'ore',quantity:2,condition:1,position:{x:4,y:4}},{id:'fragment',kind:'debris',material:'timber',quantity:1,condition:.3,position:{x:5,y:4}},{id:'held',holderId:'c',material:'stone',quantity:1,position:{x:5,y:5}}]};
   const before=JSON.stringify(w),entries=sceneEntries(w,{decorations:false}),key=staticSceneKey(w);
