@@ -14,7 +14,11 @@ const numeric=key=>typeof key==='string'&&/^(0|[1-9][0-9]*)$/.test(key);
 // Parsed strings can retain their large Citizen JSON backing buffer in V8.
 // Logical indexes must own small strings independently of evicted records.
 const ownedString=value=>typeof value==='string'?JSON.parse(JSON.stringify(value)):value;
-const undefinedConcepts=concepts=>concepts.flatMap((value,index)=>value===undefined?[index]:[]);
+function undefinedConcepts(concepts){
+  const absent=[];
+  for(let i=0;i<concepts.length;i++)if(concepts[i]===undefined)absent.push(i);
+  return absent;
+}
 function restoreAbsentConcepts(concepts,indices=[]){
   if(!Array.isArray(concepts)||!Array.isArray(indices))throw new Error('knowledge_absent_concept_mask_invalid');
   for(const index of indices){if(!Number.isSafeInteger(index)||index<0||index>=concepts.length||concepts[index]!==null)
@@ -32,7 +36,7 @@ class CheckpointPageColumn {
 // a column of spare capacity instead of duplicating all mature-world indices.
 const columnStorage=new WeakMap();
 const columnTypes={1:Uint8Array,2:Uint16Array,4:Uint32Array};
-function indexColumn(source=[],boolean=false,minimumBytes=2){
+function indexColumn(source=[],boolean=false,minimumBytes=2,encode=null){
   let length=source.length,capacity=length,width=boolean?1:minimumBytes;
   let data=new columnTypes[width](capacity);
   function write(index,value){
@@ -47,7 +51,7 @@ function indexColumn(source=[],boolean=false,minimumBytes=2){
     }
     data[index]=value;
   }
-  for(let i=0;i<length;i++)write(i,source[i]);
+  for(let i=0;i<length;i++)write(i,encode?encode(source[i],i):source[i]);
   const batch=(start,end)=>Array.from(data.subarray(start,end),boolean?Boolean:undefined);
   const column=new Proxy([],{
     get(target,key,receiver){if(key==='length')return length;
@@ -64,11 +68,51 @@ function indexColumn(source=[],boolean=false,minimumBytes=2){
       const index=Number(key);write(index,value);length=Math.max(length,index+1);return true;
     }
   });
-  columnStorage.set(column,{batch,bytes:()=>data.byteLength});
+  columnStorage.set(column,{batch,bytes:()=>data.byteLength,read:index=>index<length?data[index]:undefined});
   return column;
 }
 
 export function knowledgeColumnBatch(column){return columnStorage.get(column)?.batch;}
+
+// The two largest logical columns contain many references to the same
+// immutable strings. Keep ownership and ordering private in each column,
+// while keeping a shared string dictionary for the live archive.
+class SharedStringColumn {
+  constructor(archive,source=[]){
+    this.archive=archive;
+    this.other=new Map();
+    this.codes=indexColumn(source,false,2,(value,index)=>this.encode(value,index));
+    this.readCode=columnStorage.get(this.codes).read;
+  }
+  get length(){return this.codes.length;}
+  get byteLength(){return columnStorage.get(this.codes).bytes();}
+  encode(value,index){
+    this.other.delete(index);
+    if(value===null)return 0;
+    if(typeof value==='string')return this.archive.stringCode(value);
+    if(value!==undefined){
+      const stored=Array.isArray(value)?value.map(item=>typeof item==='string'
+        ?this.archive.columnStrings[this.archive.stringCode(item)]:item):value;
+      this.other.set(index,stored);
+    }
+    return 1;
+  }
+  set(index,value){this.codes[index]=this.encode(value,index);}
+  at(index){
+    const code=this.readCode(index);
+    return code===1?this.other.get(index):this.archive.columnStrings[code];
+  }
+  matches(index,id,knownCode){
+    const code=this.readCode(index);
+    if(code!==1)return knownCode!==undefined&&code===knownCode;
+    const value=this.other.get(index);
+    return value===id||Array.isArray(value)&&value.includes(id);
+  }
+  *[Symbol.iterator](){
+    const length=this.length;
+    for(let i=0;i<length;i++)yield this.at(i);
+  }
+}
 
 // Immutable compressed pages are packed once into durable bins. The guarded
 // checkpoint owns the bin descriptors and logical order; caches are disposable.
@@ -84,6 +128,7 @@ export class KnowledgeArchive {
     this.dirtyCodeUnits=0;this.pageRefs=new Map();this.pageCounts=new Map();this.pageReads=0;
     this.deadPages=new Set();
     this.entityMatchCache=new Map();this.entityMatchIndices=0;
+    this.columnStrings=[null,undefined];this.columnStringCodes=new Map();
     this.indexStringPool=new Map();this.indexStringPoolUnits=0;this.indexStringPoolHits=0;
     this.maxIndexStrings=maxIndexStrings;this.maxIndexStringUnits=maxIndexStringUnits;
   }
@@ -92,21 +137,32 @@ export class KnowledgeArchive {
     this.pageRefs.clear();this.pageCounts.clear();
     this.deadPages.clear();
     this.entityMatchCache.clear();this.entityMatchIndices=0;
+    this.columnStrings.length=0;this.columnStringCodes.clear();
     this.indexStringPool.clear();this.indexStringPoolUnits=0;this.indexStringPoolHits=0;
     this.bins.clear();this.binCache.clear();this.binCacheBytes=0;
     this.backingBytes=0;this.cachedCodeUnits=0;this.serializedCodeUnits=0;this.dirtyCodeUnits=0;
     this.hydrateEntry=()=>{};
   }
   stats(){
-    let logicalIndexBytes=0;
-    for(const store of this.stores)for(const column of [store.rows,store.offsets,store.sourceCounts,store.active])
-      logicalIndexBytes+=columnStorage.get(column).bytes();
-    return {logicalIndexBytes,cachedCodeUnits:this.cachedCodeUnits,dirtyCodeUnits:this.dirtyCodeUnits,
+    let logicalIndexBytes=0,residentStringColumnBytes=0;
+    for(const store of this.stores){
+      residentStringColumnBytes+=store.concepts.byteLength+store.entities.byteLength;
+      for(const column of [store.rows,store.offsets,store.sourceCounts,store.active])
+        logicalIndexBytes+=columnStorage.get(column).bytes();
+    }
+    return {logicalIndexBytes,residentStringColumnBytes,residentIndexStrings:this.columnStrings.length-2,cachedCodeUnits:this.cachedCodeUnits,dirtyCodeUnits:this.dirtyCodeUnits,
     cachedPages:this.cache.size,pageReads:this.pageReads,livePages:this.pageRefs.size,
     serializedCodeUnits:this.serializedCodeUnits,compressedBytes:this.backingBytes+this.binCacheBytes,
     pendingCompressedBytes:this.backingBytes,cachedBinBytes:this.binCacheBytes,archivedCompressedBytes:[...this.bins.values()].reduce((n,b)=>n+b.size,0),
     maxCompressedBytes:this.maxBackingBytes,storage:this.sql?'packed-sqlite':'compressed-ram',sqlRowsRead:this.sqlRowsRead,sqlRowsWritten:this.sqlRowsWritten,
     indexStringPoolEntries:this.indexStringPool.size,indexStringPoolUnits:this.indexStringPoolUnits,indexStringPoolHits:this.indexStringPoolHits};}
+  stringCode(value){
+    const prior=this.columnStringCodes.get(value);
+    if(prior!==undefined){this.indexStringPoolHits++;return prior;}
+    const code=this.columnStrings.length,owned=this.internIndexString(value);
+    this.columnStrings.push(owned);this.columnStringCodes.set(owned,code);
+    return code;
+  }
   internIndexString(value){
     if(typeof value!=='string')return value;
     const prior=this.indexStringPool.get(value);
@@ -369,15 +425,10 @@ export class KnowledgeArchive {
     }
     const n=saved.concepts.length;
     for(const field of ['active','entities','rows','offsets','sourceCounts'])if(!Array.isArray(saved[field])||saved[field].length!==n)throw new Error('knowledge_index_invalid');
-    store.concepts=saved.concepts;
-    for(let i=0;i<n;i++)store.concepts[i]=this.internIndexString(store.concepts[i]);
+    store.concepts=new SharedStringColumn(this,saved.concepts);
     const lookupIndex=citizen.alive===false?null:new CompactStringIndex(store.concepts,n);
     store.lookupIndex=lookupIndex;
-    store.entities=saved.entities;
-    for(let i=0;i<n;i++){
-      const value=store.entities[i];
-      store.entities[i]=Array.isArray(value)?value.map(id=>this.internIndexString(id)):this.internIndexString(value);
-    }
+    store.entities=new SharedStringColumn(this,saved.entities);
     store.rows=indexColumn(saved.rows);
     store.offsets=indexColumn(saved.offsets);
     store.sourceCounts=indexColumn(saved.sourceCounts,false,1);
@@ -385,15 +436,15 @@ export class KnowledgeArchive {
     store.fallbackIds=new Map(saved.fallbackIds.map(([index,id])=>[index,this.internIndexString(id)]));
     for(let i=0;i<n;i++){
       const rowId=store.rows[i],page=this.pages.get(rowId),offset=store.offsets[i];
-      if(!page||!Number.isInteger(offset)||offset<0||offset>=page.ends.length||legacy&&legacyPages.get(rowId)[offset]!==store.concepts[i]||
+      if(!page||!Number.isInteger(offset)||offset<0||offset>=page.ends.length||legacy&&legacyPages.get(rowId)[offset]!==store.concepts.at(i)||
         Boolean(page.activeBits[offset>>3]&(1<<(offset&7)))!==store.active[i]||!Number.isSafeInteger(store.sourceCounts[i])||store.sourceCounts[i]<0)throw new Error('knowledge_index_record_mismatch');
       if(page.concepts){
-        if(Object.hasOwn(page.concepts,offset)&&page.concepts[offset]!==store.concepts[i])throw new Error('knowledge_index_record_mismatch');
-        page.concepts[offset]=store.concepts[i];
-      }else if(this.readPage(rowId)[offset]?.concept!==store.concepts[i])throw new Error('knowledge_index_record_mismatch');
+        if(Object.hasOwn(page.concepts,offset)&&page.concepts[offset]!==store.concepts.at(i))throw new Error('knowledge_index_record_mismatch');
+        page.concepts[offset]=store.concepts.at(i);
+      }else if(this.readPage(rowId)[offset]?.concept!==store.concepts.at(i))throw new Error('knowledge_index_record_mismatch');
       this.pageRefs.set(rowId,this.pageRefs.get(rowId)+1);
       store.sourceCount+=store.sourceCounts[i];if(store.active[i]){store.activeCount++;
-        if(lookupIndex&&!lookupIndex.has(store.concepts[i]))lookupIndex.set(store.concepts[i],i);}
+        if(lookupIndex&&!lookupIndex.has(store.concepts.at(i)))lookupIndex.set(store.concepts.at(i),i);}
     }
     this.stores.add(store);this.citizenStores.set(citizen,store);citizen.knowledge=store.array;return store.array;
   }
@@ -439,7 +490,7 @@ export class KnowledgeArchive {
 
 class ArchivedKnowledge {
   constructor(archive){
-    this.archive=archive;this.concepts=[];this.active=indexColumn([],true);this.entities=[];
+    this.archive=archive;this.concepts=new SharedStringColumn(archive);this.active=indexColumn([],true);this.entities=new SharedStringColumn(archive);
     this.rows=indexColumn();this.offsets=indexColumn();this.lookupIndex=new CompactStringIndex(this.concepts);this.fallbackIds=new Map();this.dirty=new Map();
     this.activeCount=0;this.sourceCount=0;this.sourceCounts=indexColumn([],false,1);this.views=new Map();
     this.entityCache=new Map();this.entityCacheIndices=0;
@@ -484,19 +535,20 @@ class ArchivedKnowledge {
         ends:new CheckpointPageColumn(p.ends),endsChecksum:p.endsChecksum,activeBits:new CheckpointPageColumn(p.activeBits)});
       directory?.pages.add(id);
     }
-    return {format:'knowledge-packed-v2',concepts:this.concepts,undefinedConcepts:undefinedConcepts(this.concepts),active:this.active,entities:this.entities,
+    const concepts=Array.from(this.concepts);
+    return {format:'knowledge-packed-v2',concepts,undefinedConcepts:undefinedConcepts(concepts),active:this.active,entities:Array.from(this.entities),
       rows:this.rows,offsets:this.offsets,sourceCounts:this.sourceCounts,fallbackIds:[...this.fallbackIds],pages,
       bins:[...bins].map(id=>this.archive.bins.get(id))};
   }
   indexEntry(index,entry){
-    const was=this.active[index],concept=this.concepts[index];
-    const oldEntities=this.entities[index];
+    const was=this.active[index],concept=this.concepts.at(index);
+    const oldEntities=this.entities.at(index);
     const lookupIndex=this.lookupIndex,wasIndexed=lookupIndex?.get(concept)===index;
     if(wasIndexed)lookupIndex.delete(concept);
     if(was)this.activeCount--;
-    this.concepts[index]=this.archive.internIndexString(entry.concept);this.active[index]=entry.active!==false;
+    this.concepts.set(index,entry.concept);this.active[index]=entry.active!==false;
     if(!entry.concept&&entry.id)this.fallbackIds.set(index,this.archive.internIndexString(entry.id));else this.fallbackIds.delete(index);
-    const ids=[...new Set((entry.provenance||[]).map(source=>source.evidence?.entityId).filter(Boolean))].map(id=>this.archive.internIndexString(id));
+    const ids=[...new Set((entry.provenance||[]).map(source=>source.evidence?.entityId).filter(Boolean))];
     const oldIds=Array.isArray(oldEntities)?oldEntities:oldEntities==null?[]:[oldEntities];
     if(was!==this.active[index]||oldIds.length!==ids.length||oldIds.some((id,i)=>id!==ids[i])){
       for(const id of new Set([...oldIds,...ids])){
@@ -504,22 +556,23 @@ class ArchivedKnowledge {
         if(cached&&index<cached.length)this.archive.dropEntityMatches(cached);
       }
     }
-    this.entities[index]=ids.length>1?ids:ids[0]??null;
+    this.entities.set(index,ids.length>1?ids:ids[0]??null);
     const sources=entry.provenance?.length||0;
     this.sourceCount+=sources-(this.sourceCounts[index]||0);this.sourceCounts[index]=sources;
     if(this.active[index])this.activeCount++;
     if(wasIndexed){
       if(concept!==entry.concept||!this.active[index]){
-        const replacement=this.concepts.findIndex((id,i)=>id===concept&&this.active[i]);
-        if(replacement>=0)lookupIndex.set(concept,replacement);
+        for(let i=0;i<this.concepts.length;i++)if(this.concepts.at(i)===concept&&this.active[i]){
+          lookupIndex.set(concept,i);break;
+        }
       }
     }
-    if(lookupIndex&&this.active[index]&&(!lookupIndex.has(entry.concept)||index<lookupIndex.get(entry.concept)))lookupIndex.set(this.concepts[index],index);
+    if(lookupIndex&&this.active[index]&&(!lookupIndex.has(entry.concept)||index<lookupIndex.get(entry.concept)))lookupIndex.set(this.concepts.at(index),index);
   }
   raw(index){
     const pending=this.dirty.get(index);if(pending)return pending.entry;
     const entry=this.archive.readPage(this.rows[index])[this.offsets[index]];
-    if(!entry||entry.concept!==this.concepts[index]||(entry.active!==false)!==this.active[index])
+    if(!entry||entry.concept!==this.concepts.at(index)||(entry.active!==false)!==this.active[index])
       throw new Error('knowledge_page_record_mismatch');
     return entry;
   }
@@ -529,7 +582,7 @@ class ArchivedKnowledge {
     // Preserve the first active occurrence even for a legacy duplicate.
     const index=new CompactStringIndex(this.concepts,this.activeCount);
     for(let i=0;i<this.concepts.length;i++){
-      const concept=this.concepts[i];
+      const concept=this.concepts.at(i);
       if(this.active[i]&&!index.has(concept))index.set(concept,i);
     }
     return this.lookupIndex=index;
@@ -540,7 +593,10 @@ class ArchivedKnowledge {
     return this.view(index);
   }
   has(concept){return this.conceptIndex().has(concept);}
-  anyConcept(concept){return this.concepts.some((id,i)=>(id||this.fallbackIds.get(i))===concept);}
+  anyConcept(concept){
+    for(let i=0;i<this.concepts.length;i++)if((this.concepts.at(i)||this.fallbackIds.get(i))===concept)return true;
+    return false;
+  }
   replace(index,entry){
     if(index>this.concepts.length)throw new Error('knowledge_archive_sparse_array');
     this.archive.hydrateEntry(entry);
@@ -573,7 +629,7 @@ class ArchivedKnowledge {
       const value=path.length?read():{};if(!value||typeof value!=='object'||Object.isFrozen(value))return value;
       const target=Array.isArray(value)?[]:{};
       return bindKnowledgeView(new Proxy(target,{
-        get(_target,key){if(!path.length&&key==='concept')return store.concepts[index];
+        get(_target,key){if(!path.length&&key==='concept')return store.concepts.at(index);
           const object=read(),item=object[key];
           if(typeof item==='function')return item;
           if(item&&typeof item==='object')return facade([...path,key]);return item;},
@@ -592,13 +648,19 @@ class ArchivedKnowledge {
   }
   recent(limit){const entries=[];for(let i=this.concepts.length-1;i>=0&&entries.length<limit;i--)
     if(this.active[i])entries.push(this.view(i));return entries.reverse();}
-  activeConcepts(){return this.concepts.filter((_,i)=>this.active[i]);}
+  activeConcepts(){
+    const active=[];
+    for(let i=0;i<this.concepts.length;i++)if(this.active[i])active.push(this.concepts.at(i));
+    return active;
+  }
   forEntity(id){
     const cacheable=typeof id==='string'&&id.length<=256;
     const cached=cacheable?this.entityCache.get(id):null,indices=cached?[...cached.indices]:[];
-    for(let i=cached?.length??0;i<this.entities.length;i++)if(this.active[i]&&
-      (this.entities[i]===id||Array.isArray(this.entities[i])&&this.entities[i].includes(id)))indices.push(i);
-    if(cacheable)this.archive.retainEntityMatches(this,id,indices,this.entities.length);
+    const knownCode=id===null?0:this.archive.columnStringCodes.get(id);
+    const length=this.entities.length;
+    for(let i=cached?.length??0;i<length;i++)
+      if(this.entities.matches(i,id,knownCode)&&this.active[i])indices.push(i);
+    if(cacheable)this.archive.retainEntityMatches(this,id,indices,length);
     return indices.map(i=>this.view(i));
   }
   *serializedRecords(){
@@ -626,7 +688,7 @@ class ArchivedKnowledge {
           const active=Boolean(page.activeBits[offset>>3]&(1<<(offset&7)));
           // V8 slices otherwise pin every inflated page touched by a sparse window.
           const record=ownedString(text.slice(begin,end)),entry=JSON.parse(record);
-          if(!entry||entry.concept!==this.concepts[i]||active!==this.active[i]||active!==(entry.active!==false))
+          if(!entry||entry.concept!==this.concepts.at(i)||active!==this.active[i]||active!==(entry.active!==false))
             throw new Error('knowledge_page_record_mismatch');
           strings[i-start]=record;
         }

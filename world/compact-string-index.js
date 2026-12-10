@@ -22,7 +22,7 @@ export class CompactStringIndex {
       const code=this.table[slot];
       if(!code)return {slot:deleted<0?slot:deleted,found:false};
       if(code===this.tombstone){if(deleted<0)deleted=slot;}
-      else if(this.entries[code-1]===key)return {slot,found:true};
+      else if(this.entries.at(code-1)===key)return {slot,found:true};
     }
   }
   get(key){
@@ -32,7 +32,7 @@ export class CompactStringIndex {
   has(key){return typeof key==='string'?this.slot(key).found:this.other.has(key);}
   set(key,index){
     if(typeof key!=='string'){this.other.set(key,index);return this;}
-    if(!Number.isInteger(index)||index<0||index>=DELETED-1||this.entries[index]!==key)
+    if(!Number.isInteger(index)||index<0||index>=DELETED-1||this.entries.at(index)!==key)
       throw new Error('compact_string_index_position_invalid');
     const capacity=(this.used+1)>this.table.length*.65&&this.size>=this.table.length*.3?this.table.length*2:this.table.length;
     if(index+1>=this.tombstone)this.resize(capacity,DELETED);
@@ -51,6 +51,6 @@ export class CompactStringIndex {
     this.tombstone=tombstone;
     this.table=tombstone===NARROW_DELETED?new Uint16Array(length):new Uint32Array(length);
     this.size=0;this.used=0;
-    for(const code of old)if(code&&code!==oldTombstone)this.set(this.entries[code-1],code-1);
+    for(const code of old)if(code&&code!==oldTombstone)this.set(this.entries.at(code-1),code-1);
   }
 }

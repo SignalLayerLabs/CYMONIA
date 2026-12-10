@@ -11,9 +11,10 @@ function fixture(n=7400,archive=new KnowledgeArchive(null),shared=false){
 }
 test('repeated inventory queries do not rescan unchanged historical knowledge',()=>{
   const {citizen,store}=fixture();let reads=0;
-  store.entities=new Proxy(store.entities,{get(target,key,receiver){if(/^\d+$/.test(String(key)))reads++;return Reflect.get(target,key,receiver);}});
+  const lookup=store.entities.matches.bind(store.entities);
+  store.entities.matches=(...args)=>{reads++;return lookup(...args);};
   for(let i=0;i<100;i++)knowledgeForEntity(citizen,`object:${i}`);
-  const first=reads;
+  const first=reads;assert.ok(first>0,'the fixture must exercise the cold lookup');
   for(let pass=0;pass<5;pass++)for(let i=0;i<100;i++)knowledgeForEntity(citizen,`object:${i}`);
   assert.equal(reads,first,'candidate evaluation must reuse bounded entity matches');
 });

@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {sqliteStorage,wake} from './helpers/sovereign-sqlite.mjs';
 import {encodeWorldSnapshotParts,decodeWorldSnapshot} from '../worker/src/persistence.js';
 import {archiveDigest} from '../worker/src/archive-digest.js';
+import {knowledgeStorage} from '../world/knowledge-storage.js';
 
 const entries=n=>Array.from({length:n},(_,i)=>({concept:`packed:${i}`,confidence:.7,active:true,
  provenance:[{kind:'observation',eventId:`private:${i}`,evidence:{entityId:`object:${i}`,text:createHash('sha256').update(String(i)).digest('hex')}}]}));
@@ -227,4 +228,25 @@ test('mature live index columns stay narrow and preserve wider values across col
  assert.equal(saved[0].provenance[0].eventId,'private:0');
  assert.equal(saved[count].provenance.length,260);
  assert.equal(saved[count].provenance[259].eventId,'wide:259');
+});
+
+test('shared resident string IDs keep citizen membership and compound evidence exact after a save',async t=>{
+ const storage=sqliteStorage();t.after(()=>storage.db.close());const {instance}=await wake(storage);
+ const count=1400,[first,second]=instance.world.citizens;
+ first.knowledge=entries(count);second.knowledge=entries(count);
+ first.knowledge[0].provenance.push({kind:'observation',evidence:{entityId:'only:first'}});
+ await instance.persist({forceSeal:true});
+ const {instance:restored}=await wake(storage),archive=restored.knowledgeArchive;
+ const {logicalIndexBytes,residentStringColumnBytes}=archive.stats();
+ assert.ok(residentStringColumnBytes>0&&residentStringColumnBytes<5*count*2,
+  `resident string references should use compact indexes: ${residentStringColumnBytes}`);
+ assert.ok(logicalIndexBytes>residentStringColumnBytes);
+ const [a,b]=restored.world.citizens,firstStore=knowledgeStorage(a.knowledge),secondStore=knowledgeStorage(b.knowledge);
+ assert.deepEqual(firstStore.forEntity('only:first').map(item=>item.concept),['packed:0']);
+ assert.deepEqual(secondStore.forEntity('only:first'),[]);
+ assert.deepEqual(firstStore.forEntity('object:0').map(item=>item.concept),['packed:0']);
+ assert.deepEqual(secondStore.forEntity('object:0').map(item=>item.concept),['packed:0']);
+ a.knowledge[0].active=false;
+ assert.equal(firstStore.has('packed:0'),false);
+ assert.equal(secondStore.has('packed:0'),true);
 });
