@@ -11,6 +11,7 @@ export const ACTION_ANIMATIONS=Object.freeze({
   ASSEMBLE:animation('assemble','join',180),BUILD:animation('build','build',165),
   CARE:animation('care','care',220),TEACH:animation('teach','teach',220),
   COMMUNICATE:animation('communicate','social',240),EXPERIMENT:animation('experiment','manipulate',180),
+  PROGRAM:animation('experiment','observe',210),
   ATTACK:animation('attack','strike',120),DEFEND:animation('defend','defend',140),
   TRANSFER:animation('transfer','transfer',170),PROMISE:animation('promise','promise',240),
   CLAIM:animation('claim','claim',220),REPRODUCE:animation('reproduce','affection',280),

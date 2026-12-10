@@ -39,9 +39,15 @@ test('local cognition produces a deterministic discovery-to-social chain without
   assert.ok(types.has('COMMUNICATION'));
   assert.ok(first.citizens.some(citizen=>citizen.knowledge.some(entry=>entry.provenance.some(source=>source.kind==='communication'))));
   // Construction is intentionally NOT a required endpoint of generic emergence.
-  // If it happens, every newly-started project must carry the hard-need evidence.
+  // Every project traces back to shelter demand or material experiments.
   const starts=first.ledger.filter(event=>event.type==='CONSTRUCTION_STARTED');
-  for(const event of starts)assert.equal(event.payload?.demandEvidence?.generation,2);
+  for(const event of starts){
+    if(event.payload.demandEvidence)assert.equal(event.payload.demandEvidence.generation,2);
+    else{
+      assert.equal(event.payload.initiativeEvidence?.kind,'material_trial');
+      assert.ok(event.payload.initiativeEvidence.experimentIds.length>0);
+    }
+  }
   assert.equal(first.ledger.filter(event=>event.type==='AI_COGNITION').length,0);
   assert.equal(first.ledgerHead,second.ledgerHead);
   assert.equal(first.citizens.some(citizen=>citizen.activeGoal?.actionTypes?.includes('BUILD')),false);

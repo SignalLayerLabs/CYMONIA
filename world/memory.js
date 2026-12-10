@@ -1,6 +1,6 @@
 import {stableId} from './rng.js';
 
-export const MAX_CITIZEN_MEMORIES=512;
+export const MAX_CITIZEN_MEMORIES=128;
 
 export function trimCitizenMemories(citizen){
   const memories=citizen.memories;
@@ -18,10 +18,13 @@ export function recordMemory(citizen,{kind='episodic',content,source=null,confid
 }
 
 export function decayMemories(citizen,nowMinute){
-  for(const m of citizen.memories){
+  const memories=citizen.memories;
+  let retained=0;
+  for(const m of memories){
     const age=Math.max(0,nowMinute-m.lastRecalledWorldMinute);
     m.confidence=Math.max(.05,m.confidence-age/5_000_000*(1-m.salience*.8));
+    if(m.salience>.8||m.confidence>.08)memories[retained++]=m;
   }
-  citizen.memories=citizen.memories.filter(m=>m.salience>.8||m.confidence>.08);
+  memories.length=retained;
   trimCitizenMemories(citizen);
 }
