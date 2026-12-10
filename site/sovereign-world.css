@@ -47,3 +47,14 @@
 .game-dock #githubCitizenCount{line-height:8px;white-space:nowrap}
 
 .device-code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.75rem;line-height:1.5}
+
+.dialogue-entry{cursor:default}
+.dialogue-entry>div{min-width:0;overflow-wrap:anywhere}
+.dialogue-entry b{font-size:.875rem}
+.dialogue-line{margin:.25rem 0;font-size:1rem}
+.dialogue-entry small{font-size:.75rem}
+@media(max-width:600px){
+  .dialogue-entry{grid-template-columns:12px minmax(0,1fr)}
+  .dialogue-entry .history-date{grid-column:2}
+  .dialogue-entry .history-node{grid-row:2}
+}

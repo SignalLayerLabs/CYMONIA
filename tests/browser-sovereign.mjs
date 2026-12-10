@@ -272,6 +272,15 @@ try {
     {...structuredClone(liveWorld.citizens[0]),id:'human:living',kind:'HUMAN_LINKED',observerDisplayName:'GitHub <member>',position:{x:70,y:70},currentAction:null},
     {...structuredClone(liveWorld.citizens[0]),id:'human:dead',kind:'HUMAN_LINKED',observerDisplayName:'Past member',alive:false,deathWorldMinute:30,currentAction:null}
   );
+  liveWorld.resourceDeposits.push({id:'water-dialogue',type:'water',quantity:2,position:{x:12,y:12}});
+  liveWorld.dialogue={
+    entries:[
+      {eventId:'dialogue:signal',worldMinute:20,senderId:'human:living',receiverId:'genesis:001',kind:'signal',signal:'danger'},
+      {eventId:'dialogue:word',worldMinute:19,senderId:'genesis:001',receiverId:'human:living',kind:'speech',
+        words:['nuto'],senderConcepts:['concept:water'],receiverConcepts:[null]},
+    ],
+    referents:{'concept:water':'water-dialogue'}
+  };
   await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>document.querySelector('#populationValue')?.textContent==='2');
   assert.equal(await page.locator('#githubCitizenCount').innerText(),'1 CITIZEN');
@@ -290,6 +299,19 @@ try {
   assert.equal(JSON.parse(await page.evaluate(()=>window.render_game_to_text())).selectedId,'human:dead');
   await page.locator('#closeInspector').click();
 
+  await page.locator('#historyOpen').click();
+  await page.locator('#historyCategory').selectOption({label:'Conversations'});
+  const dialogue=page.locator('#historyTimeline .dialogue-entry');
+  assert.equal(await dialogue.count(),2);
+  assert.match(await dialogue.first().innerText(),/GitHub <member> → Citizen 001[\s\S]*Warns of danger/);
+  assert.match(await dialogue.last().innerText(),/“nuto”[\s\S]*Water source[\s\S]*Listener did not recognize the words/);
+  assert.equal(await page.locator('#historyTimeline member').count(),0);
+  await page.locator('#historySearch').fill('water source');
+  assert.equal(await dialogue.count(),1);
+  assert.match(await dialogue.first().innerText(),/nuto/);
+  await page.locator('#historySearch').clear();
+  await page.locator('#historyClose').click();
+
   await page.setViewportSize({
     width: 390,
     height: 844
@@ -306,6 +328,12 @@ try {
     ),
     false
   );
+
+  await page.locator('#closeInspector').click();
+  await page.locator('#historyOpen').click();
+  await page.locator('#historyCategory').selectOption('dialogue');
+  assert.ok(await dialogue.first().isVisible());
+  assert.equal(await page.locator('#historyTimeline').evaluate(element=>element.scrollWidth>element.clientWidth),false);
 
   assert.deepEqual(
     errors,

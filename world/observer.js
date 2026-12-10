@@ -1,11 +1,32 @@
 import {worldDate} from './clock.js';
 import {deriveSettlements} from './living-world.js';
+import {objectConceptId,resourceConceptId,structureConceptId} from './perception.js';
+import {recentDialogue} from './dialogue.js';
 
 // Public history carries causal IDs; full evidence remains available through WHY.
 export function publicPhysicalReceipt(r){
   return {id:r.id,receiptId:r.id,eventId:r.eventId||null,actorId:r.actorId,worldMinute:r.worldMinute,actionId:r.actionId,procedureId:r.procedureId,inputObjectIds:r.inputObjectIds,outputObjectIds:r.outputObjectIds,primitives:(r.operations||[]).map(op=>op.primitive),workJ:r.workJ,heatJ:r.heatJ,ambientHeatJ:r.ambientHeatJ};
 }
 export function publicEventPayload(e){return e.type==='PHYSICAL_OPERATIONS_EXECUTED'?publicPhysicalReceipt(e.payload):e.payload;}
+
+export function publicDialogue(world){
+  const entries=recentDialogue(world);
+  if(!entries.length)return null;
+  const concepts=new Set(entries.flatMap(entry=>[...(entry.senderConcepts||[]),...(entry.receiverConcepts||[])].filter(Boolean)));
+  const referents={};
+  const link=(concept,entity)=>{if(concepts.delete(concept))referents[concept]=entity.id;};
+  for(const deposit of world.resourceDeposits||[])link(resourceConceptId(deposit),deposit);
+  for(const structure of world.buildings||[])link(structureConceptId(structure),structure);
+  for(const project of world.projects||[])link(structureConceptId(project),project);
+  if([...concepts].some(concept=>concept.startsWith('kobject:')||concept.startsWith('kstruct:'))){
+    for(const object of world.objects||[]){
+      if(object.quantity<=0)continue;
+      link(objectConceptId(object),object);
+      if(object.kind==='temporary_shelter')link(structureConceptId(object),object);
+    }
+  }
+  return {entries,referents};
+}
 
 function baseEntry(world,e,label,category='event'){
   return {eventId:e.id,worldMinute:e.worldMinute,date:worldDate(e.worldMinute),category,label,actorId:e.actorId,payload:publicEventPayload(e),observerOnly:true};
