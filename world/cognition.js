@@ -7,12 +7,12 @@ import {observeObject,resourceConceptId,structureConceptId,sensoryEvidence} from
 import {objectMass} from './materials.js';
 import {adoptBelief} from './beliefs.js';
 import {chooseAffordance,constructionOpportunity} from './affordances.js';
-import {bindProgramInstruction,recordProgramRun,programSummary,programForCitizen,validateWorkshop,workshopOpportunity} from './programming.js';
+import {bindProgramInstruction,recordProgramRun,programSummary,programForCitizen,validateWorkshop,workshopOpportunity,workshopResources} from './programming.js';
 import {nearestDryLandPoint,isSleepUnsafeTerrainKind,terrainAt} from './terrain.js';
 import {validatePhysicalAction,cleanPhysicalPayload} from './physical-actions.js';
 import {procedureSummary} from './procedures.js';
 
-const WORKSHOP_DRAFT_INSTRUCTIONS=`To invent a device, add workshopDraft with the supplied sourcePlanId and materialId, a name of at most 48 characters, and a code string of at most 1024 characters. Use commands like world.act("GATHER", "nearest_known_resource", {resourceType: "timber"}); with at most six commands per path. Use the same action and selector pairs as for routines, with world.act("BUILD", "known_project") also available. Use if (world.read("rain") >= 0.4) { ... } else { ... } to branch on rain, temperature, hydration, calories, health, sleepPressure, or deviceCondition. Ground the purpose in the Citizen's experience.`;
+const WORKSHOP_DRAFT_INSTRUCTIONS=`To invent or rewrite a device, add workshopDraft with a name and a JavaScript code string. Choose either the supplied materialId for a new invention or deviceId to rewrite a held device. The example is optional inspiration. You may write your own conditions, arithmetic, let/const variables, and loops such as for (let i = 0; i < 3; i++) { ... }. Call world.read for rain, temperature, hydration, calories, health, sleepPressure, deviceCondition or heldMaterialKg. Use world.act("GATHER", "nearest_known_resource", {resourceType: "timber", quantity: 1 + i}); to harvest, and world.act("BUILD", "new_project", {form: "platform", optional: true}); to start a project. You can experiment with physical operations, for example world.act("EXPERIMENT", "held_object", {operations: [{primitive: "shape", target: 0, form: "hollow", workJ: 200}]}); then world.act("EXPERIMENT", "last_output"); to study the result. Write at most twelve actions on any execution path. Preserve the Citizen's access to known targets and held materials.`;
 
 function heldObjects(world,citizen){return world.objects.filter(o=>o.holderId===citizen.id&&o.quantity>0);}
 export function buildCognitiveContext(world,citizen,at=world.clock.worldMinute){
@@ -23,8 +23,12 @@ export function buildCognitiveContext(world,citizen,at=world.clock.worldMinute){
   const projects=world.projects.filter(project=>project.status==='construction'&&(project.initiatorId===citizen.id||knowsEntity(citizen,project.id))).slice(0,8).map(project=>({id:project.id,position:project.site,progress:project.workRequiredMinutes?Math.round(project.workDoneMinutes/project.workRequiredMinutes*100):0}));
   const knownStructures=[...(world.buildings||[]),...(world.objects||[]).filter(object=>object.kind==='temporary_shelter'&&object.quantity>0)].filter(entity=>knowsEntity(citizen,entity.id)&&knows(citizen,structureConceptId(entity))).slice(0,12).map(entity=>({entityId:entity.id,conceptId:structureConceptId(entity),position:entity.position,physicalEvidence:{boundedCover:true,thermalProtection:Number(entity.properties?.thermalProtection??entity.protection?.thermal??.5)}}));
   const activeGoal=citizen.activeGoal?.kind==='strategy-v1'?{kind:'strategy-v1',focus:citizen.activeGoal.focus||null,intent:citizen.activeGoal.intent,actionBias:(citizen.activeGoal.actionBias||[]).slice(0,8),partnerIds:(citizen.activeGoal.partnerIds||[]).slice(0,6),successSignals:(citizen.activeGoal.successSignals||[]).slice(0,8),expiresWorldMinute:citizen.activeGoal.expiresWorldMinute}:citizen.activeGoal?{concepts:(citizen.activeGoal.concepts||[]).slice(0,12),actionTypes:(citizen.activeGoal.actionTypes||[]).slice(0,8)}:null;
-  const workshop=workshopOpportunity(world,citizen,at,held);
-  return {...(workshop?{workshop:{...workshop,instructions:WORKSHOP_DRAFT_INSTRUCTIONS}}:{}),worldMinute:at,self:{id:citizen.id,body:{hydration:citizen.body.hydration,calories:citizen.body.calories,sleepPressure:citizen.body.sleepPressure,health:citizen.body.health},position:citizen.position,psychology:citizen.psychology,activeGoal,programs:programSummary(citizen).slice(-8),procedures:procedureSummary(world,citizen).filter(p=>p.active).slice(-8)},knowledge:recentKnowledge(citizen,32).map(entry=>({id:entry.concept,confidence:entry.confidence,evidence:(entry.provenance||[]).map(source=>source.evidence).filter(Boolean).slice(-3)})),memories:citizen.memories.slice(-12).map(memory=>({kind:memory.kind,content:memory.content,confidence:memory.confidence})),knownEntities:nearbyCitizens,knownResources,knownStructures,possessions,projects,relationships:Object.fromEntries(Object.entries(citizen.relationships).filter(([id])=>knowsEntity(citizen,id)).slice(0,12)),beliefs:(citizen.beliefs||[]).slice(-12).map(belief=>({id:belief.id,stanceCode:belief.stanceCode,conceptIds:belief.conceptIds,confidence:belief.confidence})),externalDirection:world.privateHumanIntents[citizen.id]?.intent||null};
+  const workshop=workshopResources(citizen,at,held);
+  if(workshop){
+    workshop.example=workshopOpportunity(world,citizen,at,held);
+    workshop.instructions=WORKSHOP_DRAFT_INSTRUCTIONS;
+  }
+  return {...(workshop?{workshop}:{}),worldMinute:at,self:{id:citizen.id,body:{hydration:citizen.body.hydration,calories:citizen.body.calories,sleepPressure:citizen.body.sleepPressure,health:citizen.body.health},position:citizen.position,psychology:citizen.psychology,activeGoal,programs:programSummary(citizen).slice(-8),procedures:procedureSummary(world,citizen).filter(p=>p.active).slice(-8)},knowledge:recentKnowledge(citizen,32).map(entry=>({id:entry.concept,confidence:entry.confidence,evidence:(entry.provenance||[]).map(source=>source.evidence).filter(Boolean).slice(-3)})),memories:citizen.memories.slice(-12).map(memory=>({kind:memory.kind,content:memory.content,confidence:memory.confidence})),knownEntities:nearbyCitizens,knownResources,knownStructures,possessions,projects,relationships:Object.fromEntries(Object.entries(citizen.relationships).filter(([id])=>knowsEntity(citizen,id)).slice(0,12)),beliefs:(citizen.beliefs||[]).slice(-12).map(belief=>({id:belief.id,stanceCode:belief.stanceCode,conceptIds:belief.conceptIds,confidence:belief.confidence})),externalDirection:world.privateHumanIntents[citizen.id]?.intent||null};
 }
 
 function validateBeliefUpdates(citizen,proposal){for(const b of proposal?.beliefUpdates||[]){for(const concept of b.conceptIds||[])if(!knows(citizen,concept))return {ok:false,reason:`unknown_concept:${concept}`};}return {ok:true};}
@@ -84,6 +88,7 @@ export function applyAcceptedPlan(world,citizen,proposal,at=world.clock.worldMin
 function extendProgramPlan(world,citizen,plan,completedAction,at,outcome){
   const run=plan.programRun;
   if(completedAction.type==='PICKUP')run.pickedUpId=completedAction.targetId;
+  if(completedAction.type==='EXPERIMENT'&&outcome?.outputObjectIds)run.outputIds=outcome.outputObjectIds.slice(0,8);
   if(['DESTROY','DISMANTLE'].includes(completedAction.type)){
     run.salvageIds=(outcome?.salvageObjectIds||[]).slice(0,8);
     const instruction=run.steps[run.nextStep-1];

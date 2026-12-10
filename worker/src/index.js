@@ -57,6 +57,8 @@ const STALE_ALARM_MS=5*60_000;
 const ALARM_REARM_COOLDOWN_MS=2*60_000;
 const PERSIST_INTERVAL_WORLD_MINUTES=60;
 const MAX_COMPLETION_TOKENS=200;
+const WORKSHOP_COMPLETION_TOKENS=480;
+const completionTokensFor=context=>context.workshop?WORKSHOP_COMPLETION_TOKENS:MAX_COMPLETION_TOKENS;
 const AI_SYSTEM_PROMPT=`You are the private strategic cognition of one CYMONIA citizen. Use ONLY opaque concept IDs, citizen IDs, evidence, memories and entities present in the supplied context. Never invent Earth knowledge. Return strict compact JSON only: {"focus":"known concept id or null","intent":"explore|understand|share|cooperate|care|construct|adapt","actionBias":["supported action type"],"partnerIds":["known citizen id"],"successSignals":["known concept id"],"horizonMinutes":4320,"confidence":0.7,"programBlueprints":[{"name":"short name","trigger":{"kind":"always|resource_known|high_sleep|low_hydration|low_calories|rain|damaged_structure|grievance|loose_object|near_citizen","threshold":0.5},"cooldownMinutes":120,"steps":[{"type":"OBSERVE|REST|GATHER|CARE|COMMUNICATE|TRANSFER|EXPERIMENT|PICKUP|DROP|REPAIR|DISMANTLE|DESTROY","selector":"self|nearest_known_resource|nearest_known_structure|nearest_damaged_structure|nearest_known_citizen|grievance_actor|loose_known_object|held_object"}]}]}. programBlueprints is optional and should be used only when a reusable behavior genuinely follows from this Citizen evidence. When workshop evidence is provided, an optional workshopDraft may follow its instructions. Programs never bypass the sovereign kernel. The strategy should guide several world-days of local autonomous behavior; use adapt when evidence is insufficient.`;
 const AI_RETRY_COOLDOWN_MS=60_000;
 const AI_CALL_TIMEOUT_MS=3_000;
@@ -145,7 +147,7 @@ function committedCausalReader(world){
 }
 async function askAI(env,context){
   if(!env.AI?.run)throw new Error('ai_unavailable');
-  const out=await env.AI.run(env.BRAIN_MODEL||MODEL,{messages:[{role:'system',content:AI_SYSTEM_PROMPT},{role:'user',content:JSON.stringify(context)}],max_completion_tokens:MAX_COMPLETION_TOKENS,temperature:.45});
+  const out=await env.AI.run(env.BRAIN_MODEL||MODEL,{messages:[{role:'system',content:AI_SYSTEM_PROMPT},{role:'user',content:JSON.stringify(context)}],max_completion_tokens:completionTokensFor(context),temperature:.45});
   const text=out?.response??out?.result?.response??out?.result??out;
   const usage=out?.usage??out?.result?.usage??out?.result?.response?.usage??null;
   return {strategy:sanitizeAIStrategy(parseJsonText(text)),usage};
@@ -1226,7 +1228,7 @@ export class SovereignWorld {
       if(!c)continue;
       const context=buildCognitiveContext(this.world,c,this.world.clock.worldMinute);
       const reserveClass=item.reserve==='emergency'?'emergency':item.reserve==='priority'?'priority':'normal';
-      const estimate=estimateReservation(model,serializeAIPrompt(context),MAX_COMPLETION_TOKENS,config.rates);
+      const estimate=estimateReservation(model,serializeAIPrompt(context),completionTokensFor(context),config.rates);
       const admission=reserveNeurons(budget,estimate,reserveClass,config.limits);
       if(!admission.ok){
         exhaustedReason=admission.reason;

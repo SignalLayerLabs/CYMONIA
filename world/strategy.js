@@ -13,10 +13,12 @@ export function sanitizeAIStrategy(raw){
   const value=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
   const intent=INTENTS.has(value.intent)?value.intent:'adapt';
   const draft=value.workshopDraft;
+  const identifier=id=>typeof id==='string'&&id.length>0&&id.length<=128;
   const workshopDraft=typeof draft?.code==='string'&&draft.code.length<=WORKSHOP_SOURCE_LIMIT&&
-    typeof draft.name==='string'&&draft.name.length<=48&&typeof draft.sourcePlanId==='string'&&draft.sourcePlanId.length<=128&&
-    typeof draft.materialId==='string'&&draft.materialId.length<=128
-    ?{code:draft.code,name:draft.name,sourcePlanId:draft.sourcePlanId,materialId:draft.materialId}:null;
+    typeof draft.name==='string'&&draft.name.length<=48&&(!draft.sourcePlanId||identifier(draft.sourcePlanId))&&
+    (draft.deviceId===undefined?identifier(draft.materialId):identifier(draft.deviceId)&&draft.materialId===undefined)
+    ?{code:draft.code,name:draft.name,...(draft.sourcePlanId?{sourcePlanId:draft.sourcePlanId}:{}),
+      ...(draft.deviceId?{deviceId:draft.deviceId}:{materialId:draft.materialId})}:null;
   return {
     ...(workshopDraft?{workshopDraft}:{}),
     focus:value.focus?String(value.focus):null,
