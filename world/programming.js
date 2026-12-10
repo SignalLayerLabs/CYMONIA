@@ -3,8 +3,10 @@ import {stableId} from './rng.js';
 import {strongestGrievance} from './destruction.js';
 import {knows,knowsEntity} from './epistemics.js';
 import {validatePhysicalOperations} from './physical-operations.js';
+import {transformMaterials} from './materials.js';
+import {compileWorkshopJavaScript,workshopPaths,workshopInstructions} from './workshop-javascript.js';
 
-const ALLOWED_STEPS=new Set(['OBSERVE','REST','GATHER','CARE','COMMUNICATE','TRANSFER','EXPERIMENT','PICKUP','DROP','REPAIR','DISMANTLE','DESTROY','BUILD']);
+const ALLOWED_STEPS=new Set(['OBSERVE','REST','GATHER','CARE','COMMUNICATE','TRANSFER','EXPERIMENT','PICKUP','DROP','REPAIR','DISMANTLE','DESTROY','BUILD','DRINK','EAT']);
 const ALLOWED_SELECTORS=new Set(['self','nearest_known_resource','nearest_known_structure','nearest_damaged_structure','nearest_known_citizen','grievance_actor','loose_known_object','held_object','known_project','new_project','last_salvage','last_pickup']);
 const ALLOWED_TRIGGERS=new Set(['always','resource_known','high_sleep','low_hydration','low_calories','rain','damaged_structure','grievance','loose_object','near_citizen','open_project','known_structure','held_material']);
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,Number(v)||0));
@@ -47,6 +49,8 @@ export function validateProgramSpec(spec){
   for(const step of spec.steps){
     if(step.operations){const v=validatePhysicalOperations(step.operations);if(!v.ok)return v;if(step.type!=='EXPERIMENT'||!['held_object','last_pickup'].includes(step.selector))return {ok:false,reason:'physical_program_selector_invalid'};}
     if(!ALLOWED_STEPS.has(step.type))return {ok:false,reason:`program_step_invalid:${step.type}`};
+    if(step.type==='DRINK'&&(step.selector!=='nearest_known_resource'||step.resourceType!=='water'))return {ok:false,reason:'program_water_target_required'};
+    if(step.type==='EAT'&&(step.selector!=='nearest_known_resource'||step.resourceType!=='food'))return {ok:false,reason:'program_food_target_required'};
     if(!ALLOWED_SELECTORS.has(step.selector))return {ok:false,reason:`program_selector_invalid:${step.selector}`};
     if(step.selector==='last_salvage'&&(!producesSalvage||step.type!=='PICKUP'))return {ok:false,reason:'program_salvage_unbound'};
     if(step.selector==='last_pickup'&&(!producesPickup||step.type!=='EXPERIMENT'))return {ok:false,reason:'program_pickup_unbound'};
@@ -144,6 +148,7 @@ function actionFor(world,citizen,step,target){
     return concepts.length?{...base,targetId:target.id,concepts,purpose:'construct',durationMinutes:30,
       payload:{projectId:target.id,workMinutes:30}}:null;
   }
+  if(step.type==='DRINK'||step.type==='EAT')return {...base,targetId:target.id};
   if(step.type==='GATHER')return {...base,targetId:target.id,payload:{quantity:1}};
   if(step.type==='PICKUP')return {...base,targetId:target.id};
   if(step.type==='COMMUNICATE')return {...base,targetId:target.id,payload:{primitiveSignal:step.signal||'attention'}};
@@ -206,12 +211,14 @@ export function availableProgram(world,citizen,at=world.clock.worldMinute){
   return availablePrograms(world,citizen,at).next().value??null;
 }
 export function recordProgramRun(world,citizen,proposal,at){
-  const program=citizen.programs?.find(item=>item.id===proposal.programId);
+  const program=programForCitizen(world,citizen,proposal.programId);
   if(!program)return;
   program.lastRunWorldMinute=Number(at)||0;
   program.runCount=Math.min(100000,Number(program.runCount||0)+1);
+  const instructions=proposal.programRun?.steps||program.steps;
   appendEvent(world,'PROGRAM_TRIGGERED',citizen.id,{programId:program.id,runCount:program.runCount,
-    actionTypes:program.binding==='live'?program.steps.map(step=>step.type):proposal.actions.map(action=>action.type)},[],at);
+    ...(program.language?{language:program.language}:{}),
+    actionTypes:program.binding==='live'?instructions.map(step=>step.type):proposal.actions.map(action=>action.type)},[],at);
 }
 
 export function programProposal(world,citizen,at=world.clock.worldMinute){
@@ -301,12 +308,192 @@ export function authorProgram(world,citizen,planId,at){
   catch(error){if(previous)previous.enabled=true;throw error;}
 }
 
-export function recordProgramOutcome(citizen,plan,ok){
+export function recordProgramOutcome(world,citizen,plan,ok){
   if(!plan?.programId)return;
-  const program=citizen.programs?.find(item=>item.id===plan.programId);
+  const program=plan.workshopDevice
+    ?world.objects.find(object=>object.id===plan.programId)?.workshop
+    :citizen.programs?.find(item=>item.id===plan.programId);
   if(program)program.failedRuns=ok?0:Math.min(3,Number(program.failedRuns||0)+1);
 }
 
 export function programSummary(citizen){
   return (citizen.programs||[]).slice(-16).map(p=>({id:p.id,name:p.name,trigger:p.trigger,stepTypes:p.steps.map(s=>s.type),enabled:p.enabled!==false,runCount:Number(p.runCount||0),source:p.source,createdWorldMinute:p.createdWorldMinute,lastRunWorldMinute:p.lastRunWorldMinute}));
+}
+
+const WORKSHOP_CRAFT_INTERVAL=720;
+const WORKSHOP_DEVICE_LIMIT=4;
+const WORKSHOP_MATERIALS=new Set(['timber','wood','stone','clay','ore','composite']);
+const workshopCache=new Map();
+const WORKSHOP_SELECTORS={
+  OBSERVE:['self'],REST:['self'],GATHER:['nearest_known_resource'],EAT:['nearest_known_resource'],DRINK:['nearest_known_resource'],
+  CARE:['nearest_known_citizen'],COMMUNICATE:['nearest_known_citizen','grievance_actor'],TRANSFER:['nearest_known_citizen'],
+  EXPERIMENT:['held_object','last_pickup'],PICKUP:['loose_known_object','last_salvage'],DROP:['self'],
+  REPAIR:['nearest_damaged_structure'],DISMANTLE:['nearest_known_structure','nearest_damaged_structure'],
+  DESTROY:['nearest_known_structure','nearest_damaged_structure'],BUILD:['known_project','new_project']
+};
+
+
+function compileWorkshop(source){
+  const cached=workshopCache.get(source);
+  if(cached)return cached;
+  const compiled=compileWorkshopJavaScript(source);
+  const paths=workshopPaths(compiled);
+  if(paths.every(path=>!path.length))throw new Error('workshop_actions_required');
+  for(const path of paths){
+    for(const step of path){
+      const selectors=Object.hasOwn(WORKSHOP_SELECTORS,step.type)?WORKSHOP_SELECTORS[step.type]:null;
+      if(!selectors?.includes(step.selector))throw new Error('workshop_action_invalid');
+      if(step.attempts!==undefined&&(!Number.isInteger(step.attempts)||step.attempts<1||step.attempts>4||
+        !['DISMANTLE','DESTROY'].includes(step.type)))throw new Error('workshop_attempts_invalid');
+      if(step.resourceType!==undefined&&(step.selector!=='nearest_known_resource'||!['water','food','timber','stone','clay','ore'].includes(step.resourceType)))
+        throw new Error('workshop_resource_invalid');
+      if(step.signal!==undefined&&(step.type!=='COMMUNICATE'||!['attention','danger','need','point','accept','reject'].includes(step.signal)))
+        throw new Error('workshop_signal_invalid');
+    }
+    if(!path.length)continue;
+    const valid=validateProgramSpec({binding:'live',trigger:{kind:'always'},steps:path});
+    if(!valid.ok)throw new Error(valid.reason);
+  }
+  if(workshopCache.size>=24)workshopCache.delete(workshopCache.keys().next().value);
+  workshopCache.set(source,compiled);
+  return compiled;
+}
+
+function workshopMaterial(object,citizen){
+  return object.holderId===citizen.id&&!object.reservedProjectId&&!object.workshop&&WORKSHOP_MATERIALS.has(object.material)&&
+    Number.isFinite(object.massPerUnitKg)&&object.massPerUnitKg>0&&object.quantity*object.massPerUnitKg>=.5;
+}
+function workshopReady(citizen,at){
+  const record=citizen.workshopHistory;
+  return citizen.alive&&(record?.families.length||0)<WORKSHOP_DEVICE_LIMIT&&
+    at-(record?.lastCraftWorldMinute??-Infinity)>=WORKSHOP_CRAFT_INTERVAL;
+}
+
+function workshopLine(step){
+  const options=Object.fromEntries(['resourceType','signal','optional','attempts'].filter(key=>step[key]!==undefined).map(key=>[key,step[key]]));
+  const args=[JSON.stringify(step.type),JSON.stringify(step.selector)];
+  if(Object.keys(options).length){
+    args.push('{'+Object.entries(options).map(([key,value])=>`${key}: ${JSON.stringify(value)}`).join(', ')+'}');
+  }
+  return `world.act(${args.join(', ')});`;
+}
+
+function workshopSteps(world,plan){
+  const steps=[];
+  for(const action of plan.actions||[]){
+    const pattern=PROGRAM_PATTERNS[action.type];
+    const consumption=action.type==='DRINK'||action.type==='EAT';
+    if(!pattern&&!consumption)continue;
+    if(action.type==='EXPERIMENT'&&action.payload?.operations)continue;
+    const deposit=consumption||action.type==='GATHER'
+      ?world.resourceDeposits.find(item=>item.id===action.targetId):null;
+    if(consumption&&!deposit)continue;
+    const step={type:action.type,selector:consumption?'nearest_known_resource':pattern[0]};
+    if(action.type==='BUILD'&&action.payload?.site)step.selector='new_project';
+    if(deposit&&step.selector==='nearest_known_resource')step.resourceType=deposit.type;
+    if(action.type==='COMMUNICATE')step.signal=action.payload?.primitiveSignal||'attention';
+    if(['DISMANTLE','DESTROY'].includes(action.type)){
+      step.attempts=3;
+      return [step,{type:'PICKUP',selector:'last_salvage',optional:true},{type:'EXPERIMENT',selector:'last_pickup',optional:true}];
+    }
+    steps.push(step);
+    if(steps.length===3)break;
+  }
+  return steps;
+}
+
+export function workshopOpportunity(world,citizen,at,inventory=world.objects){
+  if(!workshopReady(citizen,at)||!citizen.possessions?.length)return null;
+  const strategy=citizen.activeGoal;
+  if(strategy?.workshopDraft&&strategy.expiresWorldMinute>at&&validateWorkshop(world,citizen,strategy.workshopDraft,at).ok)
+    return strategy.workshopDraft;
+  const material=inventory.find(object=>workshopMaterial(object,citizen));
+  if(!material)return null;
+  const plans=(citizen.plans||[]).slice(-12);
+  for(let i=plans.length-1;i>=0;i--){
+    const plan=plans[i],family=plan.affordanceFamily;
+    if(plan.status!=='completed'||!family||['workshop','program-run'].includes(family)||
+      citizen.workshopHistory?.families.includes(family))continue;
+    const steps=workshopSteps(world,plan);
+    if(!steps.length||steps.every(step=>step.type==='REST'))continue;
+    const priorNeeds=plans.findLast(item=>item.status==='completed'&&['DRINK','EAT'].includes(item.actions?.at(-1)?.type));
+    const response=(priorNeeds&&workshopSteps(world,priorNeeds).at(-1))||{type:'REST',selector:'self'};
+    const sensor=response.type==='DRINK'?'hydration':response.type==='EAT'?'calories':'sleepPressure';
+    const guard=sensor==='sleepPressure'?'>=':'<';
+    const threshold=Math.round((sensor==='sleepPressure'?62:44)+12*clamp(citizen.psychology?.riskTolerance,0,1));
+    const code=steps.map(workshopLine).join('\n  ');
+    return {
+      name:`${steps[0].type.toLowerCase()} device`,materialId:material.id,sourcePlanId:plan.id,
+      code:`if (world.read("${sensor}") ${guard} ${threshold}) {\n  ${workshopLine(response)}\n} else {\n  ${code}\n}`
+    };
+  }
+  return null;
+}
+
+function workshopInputs(world,citizen,spec,at){
+  if(!workshopReady(citizen,at))throw new Error('workshop_unavailable');
+  if(typeof spec?.name!=='string'||!spec.name.trim()||spec.name.length>48)throw new Error('workshop_name_invalid');
+  const plan=(citizen.plans||[]).find(item=>item.id===spec.sourcePlanId&&item.status==='completed');
+  const family=plan?.affordanceFamily;
+  if(!family||['workshop','program-run'].includes(family)||citizen.workshopHistory?.families.includes(family))
+    throw new Error('workshop_evidence_unavailable');
+  const material=world.objects.find(object=>object.id===spec.materialId);
+  if(!material||!workshopMaterial(material,citizen))throw new Error('workshop_material_unavailable');
+  compileWorkshop(spec.code);
+  return {material,family};
+}
+
+export function validateWorkshop(world,citizen,spec,at){
+  try{workshopInputs(world,citizen,spec,at);return {ok:true};}
+  catch(error){return {ok:false,reason:error.message};}
+}
+
+export function craftWorkshopDevice(world,citizen,spec,at){
+  const {material,family}=workshopInputs(world,citizen,spec,at);
+  const device=transformMaterials(world,citizen,{
+    consume:[{objectId:material.id,quantity:.5/material.massPerUnitKg}],
+    output:{kind:'programmable_device',material:material.material,quantity:1,massPerUnitKg:.5},
+    process:'workshop'
+  },at);
+  device.workshop={id:device.id,name:spec.name.trim(),language:'javascript',code:spec.code,binding:'live',
+    createdBy:citizen.id,sourcePlanId:spec.sourcePlanId,createdWorldMinute:at,lastRunWorldMinute:null,runCount:0};
+  citizen.workshopHistory??={families:[]};
+  citizen.workshopHistory.families.push(family);
+  citizen.workshopHistory.lastCraftWorldMinute=at;
+  if(citizen.activeGoal?.workshopDraft?.sourcePlanId===spec.sourcePlanId)delete citizen.activeGoal.workshopDraft;
+  appendEvent(world,'DEVICE_INVENTED',citizen.id,{deviceId:device.id,name:device.workshop.name,language:'javascript',
+    sourcePlanId:spec.sourcePlanId,materialId:material.id},[device.provenance.eventId],at);
+  return device;
+}
+
+function usableWorkshopDevice(object,citizen){
+  return object.holderId===citizen.id&&object.quantity>=1&&(object.condition??1)>0&&!object.reservedProjectId&&object.workshop;
+}
+
+export function programForCitizen(world,citizen,id){
+  return citizen.programs?.find(item=>item.id===id)??
+    world.objects.find(object=>object.id===id&&usableWorkshopDevice(object,citizen))?.workshop;
+}
+
+export function workshopProgram(world,citizen,at,planConstruction,inventory=world.objects){
+  for(const device of inventory){
+    if(!usableWorkshopDevice(device,citizen))continue;
+    const program=device.workshop;
+    const cooldown=120+60*(program.failedRuns||0);
+    if(program.lastRunWorldMinute!==null&&at-program.lastRunWorldMinute<cooldown)continue;
+    const read=sensor=>{
+      if(sensor==='rain')return Number(world.environment?.precipitation??0);
+      if(sensor==='temperature')return Number(world.environment?.temperatureC??18);
+      if(sensor==='deviceCondition')return Number(device.condition??1);
+      return Number(citizen.body[sensor]);
+    };
+    const steps=workshopInstructions(compileWorkshop(program.code),read);
+    for(let i=0;i<steps.length;i++){
+      const actions=bindProgramInstruction(world,citizen,steps[i],at,{},planConstruction);
+      if(actions.length)return {source:'self-program',affordanceFamily:'program-run',programId:device.id,concepts:[],actions,
+        reuseValue:.19-.08*(program.failedRuns||0),programRun:{steps:structuredClone(steps),nextStep:i+1}};
+      if(!steps[i].optional)break;
+    }
+  }
+  return null;
 }

@@ -2,7 +2,8 @@ import {ACTION_TYPES} from './constants.js';
 import {knows} from './epistemics.js';
 import {appendEvent} from './ledger.js';
 import {markAICognition} from './cognition-state.js';
-import {createCitizenProgram,sanitizeProgramSpec,validateProgramSpec} from './programming.js';
+import {WORKSHOP_SOURCE_LIMIT} from './workshop-javascript.js';
+import {createCitizenProgram,sanitizeProgramSpec,validateProgramSpec,validateWorkshop} from './programming.js';
 
 const INTENTS=new Set(['explore','understand','share','cooperate','care','construct','adapt']);
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,Number(value)||0));
@@ -11,7 +12,13 @@ const strings=(value,limit)=>Array.isArray(value)?[...new Set(value.map(String).
 export function sanitizeAIStrategy(raw){
   const value=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
   const intent=INTENTS.has(value.intent)?value.intent:'adapt';
+  const draft=value.workshopDraft;
+  const workshopDraft=typeof draft?.code==='string'&&draft.code.length<=WORKSHOP_SOURCE_LIMIT&&
+    typeof draft.name==='string'&&draft.name.length<=48&&typeof draft.sourcePlanId==='string'&&draft.sourcePlanId.length<=128&&
+    typeof draft.materialId==='string'&&draft.materialId.length<=128
+    ?{code:draft.code,name:draft.name,sourcePlanId:draft.sourcePlanId,materialId:draft.materialId}:null;
   return {
+    ...(workshopDraft?{workshopDraft}:{}),
     focus:value.focus?String(value.focus):null,
     intent,
     actionBias:strings(value.actionBias,8).map(action=>action.toUpperCase()).filter(action=>ACTION_TYPES.has(action)),
@@ -59,6 +66,7 @@ export function acceptAIStrategy(world,citizenId,strategy,at=world.clock.worldMi
   if(!citizen)throw new Error('citizen_unavailable');
   const clean=sanitizeAIStrategy(strategy),validation=validateStrategy(world,citizen,clean,at);
   if(!validation.ok)throw new Error(validation.reason);
+  if(clean.workshopDraft&&!validateWorkshop(world,citizen,clean.workshopDraft,at).ok)delete clean.workshopDraft;
   citizen.activeGoal={kind:'strategy-v1',...clean,source:'workers-ai',createdWorldMinute:at,expiresWorldMinute:at+clean.horizonMinutes,status:'active',progress:{completedActions:0,successfulFamilies:{}},failureCount:0};
   for(const program of clean.programBlueprints||[])createCitizenProgram(world,citizen,program,at,'workers-ai');
   markAICognition(citizen,at);

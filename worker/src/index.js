@@ -143,14 +143,18 @@ function committedCausalReader(world){
     })),
   });
 }
+function strategicPrompt(context){
+  if(!context.workshop)return AI_SYSTEM_PROMPT;
+  return AI_SYSTEM_PROMPT+` The workshop context contains a completed sourcePlanId, a held materialId, and a sample JavaScript program. If useful, invent a device by adding workshopDraft with those two IDs, a name of at most 48 characters, and a code string of at most 1024 characters. Write commands like world.act("GATHER", "nearest_known_resource", {resourceType: "timber"}); with at most six commands per path. Use the same action and selector pairs as for routines, with world.act("BUILD", "known_project") also available. Use if (world.read("rain") >= 0.4) { ... } else { ... } to branch on rain, temperature, hydration, calories, health, sleepPressure, or deviceCondition. Use double-quoted word literals and semicolons after calls. Code is compiled against the world API. Ground the purpose in the Citizen's experience.`;
+}
 async function askAI(env,context){
   if(!env.AI?.run)throw new Error('ai_unavailable');
-  const out=await env.AI.run(env.BRAIN_MODEL||MODEL,{messages:[{role:'system',content:AI_SYSTEM_PROMPT},{role:'user',content:JSON.stringify(context)}],max_completion_tokens:MAX_COMPLETION_TOKENS,temperature:.45});
+  const out=await env.AI.run(env.BRAIN_MODEL||MODEL,{messages:[{role:'system',content:strategicPrompt(context)},{role:'user',content:JSON.stringify(context)}],max_completion_tokens:MAX_COMPLETION_TOKENS,temperature:.45});
   const text=out?.response??out?.result?.response??out?.result??out;
   const usage=out?.usage??out?.result?.usage??out?.result?.response?.usage??null;
   return {strategy:sanitizeAIStrategy(parseJsonText(text)),usage};
 }
-function serializeAIPrompt(context){return JSON.stringify([{role:'system',content:AI_SYSTEM_PROMPT},{role:'user',content:JSON.stringify(context)}]);}
+function serializeAIPrompt(context){return JSON.stringify([{role:'system',content:strategicPrompt(context)},{role:'user',content:JSON.stringify(context)}]);}
 async function withTimeout(promise,timeoutMs,label='operation_timeout'){
   let timer;
   try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error(label)),timeoutMs);})]);}
