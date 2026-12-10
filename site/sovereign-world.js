@@ -35,7 +35,7 @@ function significantHistory(w){const rows=[...(w.history||[])];const rank={confl
 function renderActivity(){
   const w=state.world;if(!w)return;
   const now=worldMinute(w);
-  const actionRank={BUILD:0,MOVE:1,EXPERIMENT:2,GATHER:3,ASSEMBLE:4,COMMUNICATE:5,TEACH:6,CARE:7,REST:8,SLEEP:9};
+  const actionRank={BUILD:0,MOVE:1,EXPERIMENT:2,GATHER:3,ASSEMBLE:4,WORKSHOP:4,COMMUNICATE:5,TEACH:6,CARE:7,REST:8,SLEEP:9};
   const rows=w.citizens
     .filter(c=>c.alive&&c.currentAction)
     .sort((a,b)=>(actionRank[a.currentAction.type]??20)-(actionRank[b.currentAction.type]??20)||a.currentAction.endsWorldMinute-b.currentAction.endsWorldMinute)

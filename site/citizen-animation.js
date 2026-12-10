@@ -4,7 +4,7 @@ const ACTION_ANIMATION={
   MOVE:'walk',OBSERVE:'observe',REST:'idle',SLEEP:'sleep',EAT:'eat',DRINK:'drink',
   GATHER:'gather',CARRY:'carry',CUT:'cut',DIG:'dig',HEAT:'work',COOL:'work',MIX:'work',
   ASSEMBLE:'build',BUILD:'build',CARE:'care',TEACH:'communicate',COMMUNICATE:'communicate',
-  EXPERIMENT:'experiment',PROGRAM:'experiment',ATTACK:'attack',DEFEND:'defend',TRANSFER:'carry',
+  EXPERIMENT:'experiment',PROGRAM:'experiment',WORKSHOP:'assemble',ATTACK:'attack',DEFEND:'defend',TRANSFER:'carry',
   PROMISE:'communicate',CLAIM:'communicate',REPRODUCE:'idle',DESTROY:'attack',
   DISMANTLE:'build',REPAIR:'build',PICKUP:'gather',DROP:'gather',
 };
