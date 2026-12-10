@@ -208,3 +208,23 @@ test('cold recovery defers dead citizens’ transient concept indexes without dr
  loaded.knowledge[3].active=false;
  assert.equal(store.lookup(knowledge[0].concept).provenance[0].eventId,'private:9');
 });
+
+test('mature live index columns stay narrow and preserve wider values across cold recovery',async t=>{
+ const storage=sqliteStorage();t.after(()=>storage.db.close());const {instance}=await wake(storage);
+ const citizen=instance.world.citizens[0],count=2000;
+ citizen.knowledge=entries(count);
+ await instance.persist({forceSeal:true});
+ const {instance:restored}=await wake(storage),archive=restored.knowledgeArchive;
+ const indexBytes=archive.stats().logicalIndexBytes;
+ assert.ok(indexBytes<10*count,`a small packed archive should not retain 32-bit cells for all columns: ${indexBytes}`);
+ const reloaded=restored.world.citizens[0];
+ const manySources=Array.from({length:260},(_,i)=>({kind:'observation',eventId:`wide:${i}`}));
+ archive.nextPageId=70_000;
+ reloaded.knowledge.push({concept:'wide:record',active:true,confidence:.8,provenance:manySources});
+ await restored.persist({forceSeal:true});
+ const {instance:again}=await wake(storage),saved=again.world.citizens[0].knowledge;
+ assert.equal(saved.length,count+1);
+ assert.equal(saved[0].provenance[0].eventId,'private:0');
+ assert.equal(saved[count].provenance.length,260);
+ assert.equal(saved[count].provenance[259].eventId,'wide:259');
+});
