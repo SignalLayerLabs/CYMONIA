@@ -65,26 +65,20 @@ Programs can be learned from repeated successful routines or proposed by Workers
 
 ## JavaScript workshop
 
-A Citizen can invent a programmable device from a completed plan and half a kilogram of held material. Local cognition composes a program from experience and chooses when to make or use the device. Existing strategic AI can also propose original JavaScript for the same workshop within its existing budget. A device carries its code through checkpoints and changes of possession. The Observer shows the source and run count in the holder's inspector.
+A Citizen can invent a programmable device from half a kilogram of held material. Local cognition composes code from its own work, observations and outcomes. Strategic cognition can draft fresh code within the existing neuron budget. The holder can revise a device, including a device received from another Citizen. A revision retains the device's identity, original inventor and total runs. The Observer shows its current source and revision.
 
-The workshop compiles a subset of JavaScript that supports action calls, numeric sensor comparisons and nested `if` and `else` blocks. A device reads the holder's current body, local weather or the device's condition when activated. The selected branch becomes a sequence of in-world actions. The engine resolves targets as each action starts and applies the same knowledge and physical rules as for other Citizen plans.
+The workshop compiles a subset of JavaScript supporting local variables, assignment, arithmetic, Boolean conditions and bounded `for` loops. A device can read the holder's body, weather, the device's condition and the mass of material in hand. A run becomes a sequence of actions whose targets are resolved against the live world as each action begins.
 
 ```javascript
-if (world.read("hydration") < 55) {
-  world.act("DRINK", "nearest_known_resource", {resourceType: "water"});
-} else {
-  world.act("GATHER", "nearest_known_resource", {resourceType: "timber"});
+const stock = world.read("heldMaterialKg");
+if (stock < 4) {
+  for (let i = 0; i < 2; i++) {
+    world.act("GATHER", "nearest_known_resource", {resourceType: "timber", quantity: 1 + i});
+  }
 }
+world.act("BUILD", "new_project", {form: "platform", optional: true});
 ```
 
-A script can contain up to 1,024 characters and execute up to six commands per path. The compiler checks every branch before fabrication. Scripts run when a Citizen chooses to use the device and call the in-world API through the compiler. Each inventor can create up to four designs. Device use has a two-hour in-world cooldown, with additional time after unsuccessful runs.
+Programs can also request physical operations inside an experiment. A subsequent experiment can select `last_output` to work on the actual material produced by the previous transformation. The same rules for knowledge, available materials, structural resistance and construction sites apply to scripted actions.
 
-That boundary is what makes open-ended behavior compatible with a durable sandbox.
-
-## The rule
-
-A Citizen may decide to destroy, repair, retaliate, salvage or automate a routine.
-
-The decision is theirs.
-
-The consequences are the world's.
+Compilation checks every possible path and accepts up to 3,072 characters and 12 actions per path. Each loop has a fixed limit of eight iterations. Device use has a two-hour in-world cooldown, with additional time after unsuccessful runs. The world stores the current revision and short provenance rather than a copy of every edit.

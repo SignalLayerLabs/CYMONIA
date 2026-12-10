@@ -96,7 +96,9 @@ test('Workers AI emits compact persistent strategies instead of short action scr
   const askEnd=worker.indexOf('async function withTimeout',askStart);
   const ask=worker.slice(askStart,askEnd);
   assert.match(worker,/const MAX_COMPLETION_TOKENS=200/);
-  assert.match(ask,/max_completion_tokens:MAX_COMPLETION_TOKENS/);
+  assert.match(worker,/const WORKSHOP_COMPLETION_TOKENS=480/);
+  assert.match(worker,/context\.workshop\?WORKSHOP_COMPLETION_TOKENS:MAX_COMPLETION_TOKENS/);
+  assert.match(ask,/max_completion_tokens:completionTokensFor\(context\)/);
   assert.match(worker,/"intent"/);
   assert.match(worker,/"actionBias"/);
   assert.match(ask,/usage/);
@@ -112,7 +114,7 @@ test('neuron reservation includes the same static system prompt sent to Workers 
   assert.match(worker,/function serializeAIPrompt/);
   assert.match(worker,/serializeAIPrompt\(context\).*content:JSON\.stringify\(context\)/);
   assert.match(askAIBlock(),/content:AI_SYSTEM_PROMPT/);
-  assert.match(process,/estimateReservation\(model,serializeAIPrompt\(context\)/);
+  assert.match(process,/estimateReservation\(model,serializeAIPrompt\(context\),completionTokensFor\(context\)/);
 });
 
 function askAIBlock(){

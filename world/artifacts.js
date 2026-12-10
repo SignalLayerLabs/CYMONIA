@@ -47,7 +47,7 @@ export function beginConstruction(world,citizen,designId,site,objectIds,at=world
   }
   const foundationFactor=foundationMultiplier(checked.terrain.kind);
   const p={
-    id:stableId('project',designId,citizen.id,world.projects.length),designId,initiatorId:citizen.id,
+    id:stableId('project',designId,citizen.id,world.projects.length),designId,initiatorId:citizen.id,...(d.form?{form:d.form}:{}),
     site:{x:checked.x,y:checked.y},terrainKind:checked.terrain.kind,foundationFactor,
     materialObjectIds:[...objectIds],stagedMaterialObjectIds:[...objectIds],
     workRequiredMinutes:Math.ceil(d.workMinutes*foundationFactor),workDoneMinutes:0,status:'construction',
@@ -117,7 +117,7 @@ export function applyConstructionWork(world,citizen,projectId,minutes,at=world.c
   for(const id of p.materialObjectIds){const o=world.objects.find(x=>x.id===id);if(o)delete o.reservedProjectId;}
   p.status='completed';p.phase='complete';p.completedByCitizenId=citizen.id;p.completedWorldMinute=at;
   const protection=protectionFromMaterials(incorporated),b={
-    id:stableId('building',p.id),kind:'structure',designId:d.id,position:{...p.site},
+    id:stableId('building',p.id),kind:'structure',designId:d.id,position:{...p.site},...(d.form?{form:d.form}:{}),
     footprintRadius:Math.max(2.25,Number(p.footprintRadius)||designFootprintRadius(d)),condition:1,
     massKg:incorporatedMassKg,materials:incorporated,protection,createdWorldMinute:at,occupants:[],accessAgreements:[],
     provenance:{projectId:p.id,designId:d.id,initiatorId:p.initiatorId,completedByCitizenId:citizen.id,contributorIds:[...p.contributorIds],contributionMinutesByCitizenId:{...p.contributionMinutesByCitizenId},whySummary:p.whySummary||null,whyConceptIds:[...(p.whyConceptIds||[])],terrainKind:p.terrainKind,demandEvidence:p.demandEvidence||null,

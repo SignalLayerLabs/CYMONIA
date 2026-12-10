@@ -29,6 +29,8 @@ export function transferObject(world,objectId,toHolderId,at=world.clock.worldMin
   if(recipient){
     recipient.possessions??=[];
     if(!recipient.possessions.includes(objectId))recipient.possessions.push(objectId);
+    recipient.knownEntityIds??=[recipient.id];
+    if(!recipient.knownEntityIds.includes(objectId))recipient.knownEntityIds.push(objectId);
     object.position={...recipient.position};
   }
   appendEvent(world,'OBJECT_TRANSFERRED',from,{objectId,toHolderId},[],at);
