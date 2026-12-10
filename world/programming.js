@@ -5,7 +5,7 @@ import {knows,knowsEntity} from './epistemics.js';
 import {validatePhysicalOperations} from './physical-operations.js';
 
 const ALLOWED_STEPS=new Set(['OBSERVE','REST','GATHER','CARE','COMMUNICATE','TRANSFER','EXPERIMENT','PICKUP','DROP','REPAIR','DISMANTLE','DESTROY','BUILD']);
-const ALLOWED_SELECTORS=new Set(['self','nearest_known_resource','nearest_known_structure','nearest_damaged_structure','nearest_known_citizen','grievance_actor','loose_known_object','held_object','known_project']);
+const ALLOWED_SELECTORS=new Set(['self','nearest_known_resource','nearest_known_structure','nearest_damaged_structure','nearest_known_citizen','grievance_actor','loose_known_object','held_object','known_project','new_project','last_salvage','last_pickup']);
 const ALLOWED_TRIGGERS=new Set(['always','resource_known','high_sleep','low_hydration','low_calories','rain','damaged_structure','grievance','loose_object','near_citizen','open_project','known_structure','held_material']);
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,Number(v)||0));
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -21,6 +21,9 @@ function cleanStep(raw={}){
     type:ALLOWED_STEPS.has(type)?type:'OBSERVE',
     ...(type==='EXPERIMENT'&&raw.operations!==undefined?{operations:validatePhysicalOperations(raw.operations).ok?structuredClone(raw.operations):[{primitive:'invalid',target:0}]}:{}),
     selector:ALLOWED_SELECTORS.has(raw.selector)?raw.selector:'self',
+    ...(raw.optional===true?{optional:true}:{}),
+    ...(['DESTROY','DISMANTLE'].includes(type)&&Number(raw.attempts)>1
+      ?{attempts:Math.round(clamp(raw.attempts,1,4))}:{}),
     resourceType:['water','food','timber','stone','clay','ore'].includes(raw.resourceType)?raw.resourceType:null,
     signal:['attention','danger','need','point','accept','reject'].includes(raw.signal)?raw.signal:'attention',
   };
@@ -29,6 +32,7 @@ export function sanitizeProgramSpec(raw={}){
   const triggerKind=ALLOWED_TRIGGERS.has(raw?.trigger?.kind)?raw.trigger.kind:'always';
   return {
     name:String(raw.name||'routine').slice(0,48),
+    ...(raw.binding==='live'?{binding:'live'}:{}),
     trigger:{kind:triggerKind,threshold:clamp(raw?.trigger?.threshold??.5,0,1)},
     cooldownMinutes:Math.round(clamp(raw.cooldownMinutes||120,30,1440)),
     steps:(Array.isArray(raw.steps)?raw.steps:[]).slice(0,6).map(cleanStep),
@@ -39,14 +43,27 @@ export function sanitizeProgramSpec(raw={}){
 export function validateProgramSpec(spec){
   if(!spec||typeof spec!=='object'||!Array.isArray(spec.steps)||!spec.steps.length)return {ok:false,reason:'program_steps_required'};
   if(!ALLOWED_TRIGGERS.has(spec.trigger?.kind))return {ok:false,reason:'program_trigger_invalid'};
+  let producesSalvage=false,producesPickup=false;
   for(const step of spec.steps){
-    if(step.operations){const v=validatePhysicalOperations(step.operations);if(!v.ok)return v;if(step.type!=='EXPERIMENT'||step.selector!=='held_object')return {ok:false,reason:'physical_program_selector_invalid'};}
+    if(step.operations){const v=validatePhysicalOperations(step.operations);if(!v.ok)return v;if(step.type!=='EXPERIMENT'||!['held_object','last_pickup'].includes(step.selector))return {ok:false,reason:'physical_program_selector_invalid'};}
     if(!ALLOWED_STEPS.has(step.type))return {ok:false,reason:`program_step_invalid:${step.type}`};
     if(!ALLOWED_SELECTORS.has(step.selector))return {ok:false,reason:`program_selector_invalid:${step.selector}`};
+    if(step.selector==='last_salvage'&&(!producesSalvage||step.type!=='PICKUP'))return {ok:false,reason:'program_salvage_unbound'};
+    if(step.selector==='last_pickup'&&(!producesPickup||step.type!=='EXPERIMENT'))return {ok:false,reason:'program_pickup_unbound'};
+    if(step.selector==='new_project'&&step.type!=='BUILD')return {ok:false,reason:'program_construction_selector_invalid'};
+    if(['last_salvage','last_pickup','new_project'].includes(step.selector)&&spec.binding!=='live')return {ok:false,reason:'program_live_binding_required'};
+    producesSalvage||=['DISMANTLE','DESTROY'].includes(step.type);
+    producesPickup||=step.type==='PICKUP';
   }
   return {ok:true};
 }
 export function createCitizenProgram(world,citizen,raw,at=world.clock.worldMinute,source='self'){
+  if(raw?.binding==='live'){
+    if(raw.trigger&&!ALLOWED_TRIGGERS.has(raw.trigger.kind))throw new Error('program_trigger_invalid');
+    if(!Array.isArray(raw.steps)||raw.steps.length>6)throw new Error('program_steps_invalid');
+    if(raw.steps.some(step=>!ALLOWED_STEPS.has(String(step?.type||'').toUpperCase())||!ALLOWED_SELECTORS.has(step?.selector)))
+      throw new Error('program_instruction_invalid');
+  }
   const spec=sanitizeProgramSpec(raw),validation=validateProgramSpec(spec);
   if(!validation.ok)throw new Error(validation.reason);
   const programs=ensurePrograms(citizen);
@@ -54,7 +71,7 @@ export function createCitizenProgram(world,citizen,raw,at=world.clock.worldMinut
   const program={id:stableId('program',citizen.id,programs.length,at,spec.name),...spec,source,enabled:true,createdWorldMinute:at,lastRunWorldMinute:null,runCount:0};
   programs.push(program);
   if(programs.length>16)programs.splice(0,programs.length-16);
-  appendEvent(world,'PROGRAM_CREATED',citizen.id,{programId:program.id,name:program.name,trigger:program.trigger,stepTypes:program.steps.map(s=>s.type),source,sourcePlanId:program.sourcePlanId},[],at);
+  appendEvent(world,'PROGRAM_CREATED',citizen.id,{programId:program.id,name:program.name,trigger:program.trigger,stepTypes:program.steps.map(s=>s.type),source,...(program.sourcePlanId?{sourcePlanId:program.sourcePlanId}:{})},[],at);
   return program;
 }
 const known=knowsEntity;
@@ -144,7 +161,26 @@ function actionFor(world,citizen,step,target){
   if(step.type==='DESTROY'||step.type==='DISMANTLE')return {...base,targetId:target.id,payload:{effortMinutes:45}};
   return null;
 }
-export function* availablePrograms(world,citizen,at=world.clock.worldMinute,offset=0){
+export function bindProgramInstruction(world,citizen,step,at,run={},planConstruction){
+  if(step.selector==='new_project')return planConstruction?.(world,citizen,at)?.proposal.actions||[];
+  let target;
+  if(step.selector==='last_salvage'||step.selector==='last_pickup'){
+    const ids=step.selector==='last_salvage'?run.salvageIds||[]:[run.pickedUpId];
+    const objects=ids.map(id=>world.objects.find(object=>object.id===id&&object.quantity>0&&object.position&&known(citizen,id)&&
+      (step.selector==='last_salvage'?object.holderId==null&&!object.reservedProjectId:object.holderId===citizen.id)));
+    const object=nearest(objects,citizen);
+    if(object)target={id:object.id,position:step.selector==='last_pickup'?citizen.position:object.position,entity:object};
+  }else target=resolveSelector(world,citizen,step,at);
+  const terminal=actionFor(world,citizen,step,target);
+  if(!terminal)return [];
+  if(target?.position&&!['MOVE','OBSERVE','REST','DROP'].includes(terminal.type)&&dist(citizen.position,target.position)>1.8){
+    return [{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(dist(citizen.position,target.position)*2)),targetId:target.id,
+      targetPosition:target.position,purpose:'self_directed',concepts:[]},terminal];
+  }
+  return [terminal];
+}
+
+export function* availablePrograms(world,citizen,at=world.clock.worldMinute,offset=0,planConstruction){
   const programs=ensurePrograms(citizen);
   for(let i=0;i<programs.length;i++){
     const program=programs[(i+offset)%programs.length];
@@ -152,19 +188,18 @@ export function* availablePrograms(world,citizen,at=world.clock.worldMinute,offs
     if(program.lastRunWorldMinute!==null&&Number(at)-Number(program.lastRunWorldMinute)<program.cooldownMinutes)continue;
     if(!triggerMatches(world,citizen,program,at))continue;
     const actions=[];
+    let nextStep=0;
     for(const step of program.steps){
-      const target=resolveSelector(world,citizen,step,at);
-      const terminal=actionFor(world,citizen,step,target);
-      if(!terminal)continue;
-      if(target?.position&&!['MOVE','OBSERVE','REST','DROP'].includes(terminal.type)&&dist(citizen.position,target.position)>1.8){
-        actions.push({type:'MOVE',durationMinutes:Math.max(2,Math.ceil(dist(citizen.position,target.position)*2)),targetId:target.id,targetPosition:target.position,purpose:'self_directed',concepts:[]});
-      }
-      actions.push(terminal);
-      if(actions.length>=6)break;
+      nextStep++;
+      const bound=bindProgramInstruction(world,citizen,step,at,{},planConstruction);
+      if(program.binding==='live'&&!bound.length&&!step.optional)break;
+      actions.push(...bound);
+      if((program.binding==='live'&&bound.length)||actions.length>=6)break;
     }
     if(!actions.length)continue;
     const reuseValue=program.source==='citizen-authored'?.14-.08*Number(program.failedRuns||0):0;
-    yield {source:'self-program',affordanceFamily:'program-run',programId:program.id,concepts:[],actions,reuseValue};
+    yield {source:'self-program',affordanceFamily:'program-run',programId:program.id,concepts:[],actions,reuseValue,
+      ...(program.binding==='live'?{programRun:{steps:program.steps,nextStep}}:{})};
   }
 }
 export function availableProgram(world,citizen,at=world.clock.worldMinute){
@@ -176,7 +211,7 @@ export function recordProgramRun(world,citizen,proposal,at){
   program.lastRunWorldMinute=Number(at)||0;
   program.runCount=Math.min(100000,Number(program.runCount||0)+1);
   appendEvent(world,'PROGRAM_TRIGGERED',citizen.id,{programId:program.id,runCount:program.runCount,
-    actionTypes:proposal.actions.map(action=>action.type)},[],at);
+    actionTypes:program.binding==='live'?program.steps.map(step=>step.type):proposal.actions.map(action=>action.type)},[],at);
 }
 
 export function programProposal(world,citizen,at=world.clock.worldMinute){
@@ -204,7 +239,7 @@ const PROGRAM_PATTERNS={
   GATHER:['nearest_known_resource','resource_known'],
   PICKUP:['loose_known_object','loose_object'],
   REPAIR:['nearest_damaged_structure','damaged_structure'],
-  DISMANTLE:['nearest_damaged_structure','damaged_structure'],
+  DISMANTLE:['nearest_known_structure','known_structure'],
   DESTROY:['nearest_known_structure','known_structure'],
   BUILD:['known_project','open_project'],
   EXPERIMENT:['held_object','held_material'],
@@ -223,7 +258,7 @@ function programFromPlan(world,citizen,plan){
     // Reuse a tested physical operation sequence, not an arbitrary payload.
     if(action.type==='EXPERIMENT'&&!action.payload?.operations)continue;
     if(['DESTROY','DISMANTLE'].includes(action.type)&&!world.buildings.some(b=>b.id===action.targetId))continue;
-    const [selector,kind]=pattern;
+    const [selector,kind]=action.type==='BUILD'&&action.payload?.site?['new_project','held_material']:pattern;
     trigger??={kind,threshold:.5};
     const deposit=action.type==='GATHER'?world.resourceDeposits.find(d=>d.id===action.targetId):null;
     steps.push({type:action.type,selector,resourceType:deposit?.type,operations:action.payload?.operations,
@@ -231,6 +266,12 @@ function programFromPlan(world,citizen,plan){
     if(steps.length===3)break;
   }
   if(!steps.length)return null;
+  if(steps.length===1&&['DISMANTLE','DESTROY'].includes(steps[0].type)){
+    steps[0].attempts=3;
+    steps.push({type:'PICKUP',selector:'last_salvage'},
+      {type:'EXPERIMENT',selector:'last_pickup'},
+      {type:'BUILD',selector:'new_project',optional:true});
+  }
   if(steps.every(step=>step.type!=='REST')&&(citizen.plans||[]).slice(-12).some(other=>other.status==='completed'&&
     other.actions?.at(-1)?.type==='REST'))steps.push({type:'REST',selector:'self'});
   const family=`authored:${plan.affordanceFamily}`;
@@ -238,7 +279,7 @@ function programFromPlan(world,citizen,plan){
   if(previous&&(Number(previous.failedRuns||0)<2||previous.sourcePlanId===plan.id||
     JSON.stringify(previous.steps)===JSON.stringify(steps.map(cleanStep))))return null;
   const failures=citizen.cognition?.local?.outcomes?.[plan.affordanceFamily]?.failures||0;
-  return {name:`${steps[0].type.toLowerCase()} procedure`,sourceFamily:family,sourcePlanId:plan.id,steps,trigger,
+  return {name:`${steps[0].type.toLowerCase()} procedure`,binding:'live',sourceFamily:family,sourcePlanId:plan.id,steps,trigger,
     cooldownMinutes:Math.min(360,90+Number(failures)*15)};
 }
 

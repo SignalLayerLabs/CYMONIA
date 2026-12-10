@@ -8,7 +8,7 @@ import {applyAcceptedPlan} from '../world/cognition.js';
 import {knows,knowsEntity,learn} from '../world/epistemics.js';
 import {objectConceptId,resourceConceptId} from '../world/perception.js';
 import {runExperiment} from '../world/artifacts.js';
-import {availableProgram} from '../world/programming.js';
+import {authorProgram,availableProgram,createCitizenProgram} from '../world/programming.js';
 
 function scene(){
   const world=createSovereignGenesis({seed:53,realEpochMs:0});
@@ -96,4 +96,43 @@ test('local deliberation turns successful actions into a citizen-authored progra
   advanceWorldTo(world,(world.clock.worldMinute+240)*1_000);
   assert.ok(world.ledger.some(event=>event.type==='PROGRAM_TRIGGERED'&&event.payload.programId===program.id));
   assert.ok(world.ledger.some(event=>event.type==='RESOURCE_GATHERED'&&event.worldMinute>program.createdWorldMinute));
+});
+
+test('a demolition program binds fresh salvage after a save and starts construction with it',()=>{
+  const {world,actor}=scene(),prior={id:'earlier-wall',condition:0,massKg:0};
+  const wall={id:'wall-to-reuse',position:{...actor.position},massKg:12,condition:.02,
+    materials:{stone:12},protection:{thermal:.3,precipitation:.3},provenance:{initiatorId:actor.id}};
+  world.buildings.push(prior,wall);
+  const material=object('previously-tested-timber','timber',actor,actor.id);
+  world.objects.push(material);
+  actor.knownEntityIds.push(wall.id,material.id);
+  runExperiment(world,actor,{targetIds:[material.id]},0);
+  actor.plans.push({id:'earlier-demolition',status:'completed',affordanceFamily:'dismantle',
+    actions:[{type:'DISMANTLE',targetId:prior.id}]});
+  const program=authorProgram(world,actor,'earlier-demolition',0);
+  assert.deepEqual(program.steps.map(step=>step.type),['DISMANTLE','PICKUP','EXPERIMENT','BUILD']);
+  const available=availableProgram(world,actor,0);
+  assert.deepEqual(available.actions.map(action=>action.type),['DISMANTLE']);
+  const plan=applyAcceptedPlan(world,actor,available,0);
+  advanceWorldTo(world,activeAction(world,actor).endsWorldMinute*1_000);
+  const destroyed=world.ledger.find(event=>event.type==='ENTITY_DESTROYED');
+  assert.equal(destroyed.payload.targetId,wall.id);
+  const [salvageId]=destroyed.payload.salvageObjectIds;
+  assert.equal(activeAction(world,actor).targetId,salvageId);
+  const resumed=JSON.parse(JSON.stringify(world)),citizen=resumed.citizens[0];
+  const resumedPlan=citizen.plans.find(item=>item.id===plan.id);
+  for(let i=0;i<6&&resumedPlan.status==='active';i++){
+    advanceWorldTo(resumed,activeAction(resumed,citizen).endsWorldMinute*1_000);
+  }
+  assert.equal(resumedPlan.status,'completed');
+  const project=resumed.projects.find(item=>item.initiatorId===citizen.id);
+  assert.ok(project?.stagedMaterialObjectIds.includes(salvageId));
+  assert.ok(project.initiativeEvidence.experimentIds.length>=2);
+});
+
+test('program compilation rejects a selector whose producer is missing',()=>{
+  const {world,actor}=scene();
+  assert.throws(()=>createCitizenProgram(world,actor,{binding:'live',steps:[
+    {type:'PICKUP',selector:'last_salvage'}
+  ]}),/program_salvage_unbound/);
 });

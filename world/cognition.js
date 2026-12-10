@@ -3,11 +3,11 @@ import {validateProposalKnowledge,knows,knowsEntity} from './epistemics.js';
 import {ACTION_TYPES,SAFE_REFLEX_ACTIONS} from './constants.js';
 import {startAction,activeAction,interruptAction} from './actions.js';
 import {stableId} from './rng.js';
-import {resourceConceptId,structureConceptId,sensoryEvidence} from './perception.js';
+import {observeObject,resourceConceptId,structureConceptId,sensoryEvidence} from './perception.js';
 import {objectMass} from './materials.js';
 import {adoptBelief} from './beliefs.js';
-import {chooseAffordance} from './affordances.js';
-import {recordProgramRun,programSummary} from './programming.js';
+import {chooseAffordance,constructionOpportunity} from './affordances.js';
+import {bindProgramInstruction,recordProgramRun,programSummary} from './programming.js';
 import {nearestDryLandPoint,isSleepUnsafeTerrainKind,terrainAt} from './terrain.js';
 import {validatePhysicalAction,cleanPhysicalPayload} from './physical-actions.js';
 import {procedureSummary} from './procedures.js';
@@ -53,6 +53,15 @@ export function applyAcceptedPlan(world,citizen,proposal,at=world.clock.worldMin
   const plan={id:stableId('plan',citizen.id,sequence,at),createdWorldMinute:at,
     concepts:[...(proposal.concepts||[])],actions:proposal.actions,status:'active',cursor:0,
     source:proposal.source||'cognition',affordanceFamily:proposal.affordanceFamily||null};
+  if(plan.source==='self-program'){
+    const program=citizen.programs?.find(item=>item.id===proposal.programId);
+    if(program){
+      plan.programId=program.id;
+      if(program.binding==='live'&&proposal.programRun){
+        plan.programRun={steps:structuredClone(program.steps),nextStep:proposal.programRun.nextStep,attempt:1};
+      }
+    }
+  }
   citizen.planSequence=sequence+1;
   if(!['reflex','local','self-program','personal-procedure'].includes(plan.source)){
     citizen.activeGoal={concepts:plan.concepts,actionTypes:plan.actions.map(action=>action.type),source:plan.source,createdWorldMinute:at};
@@ -64,15 +73,58 @@ export function applyAcceptedPlan(world,citizen,proposal,at=world.clock.worldMin
     startAction(world,citizen,{...action,planId:plan.id,durationMinutes:action.durationMinutes||10},at);
     if(proposal.neuralActivation){
       plan.neuralActivation=proposal.neuralActivation;
-      if(plan.source==='self-program'){
-        plan.programId=proposal.programId;
-        recordProgramRun(world,citizen,proposal,at);
-      }
+      if(plan.programId)recordProgramRun(world,citizen,proposal,at);
     }
   }else plan.status='completed';
   return plan;
 }
-export function continuePlan(world,citizen,completedAction,at){if(!completedAction.planId)return false;const plan=citizen.plans.find(p=>p.id===completedAction.planId);if(!plan||plan.status!=='active')return false;plan.cursor++;if(plan.cursor>=plan.actions.length){plan.status='completed';if(citizen.activeGoal)citizen.activeGoal.lastPlanCompletedWorldMinute=at;citizen.cognition.pending=true;return false;}const a=preparePlannedAction(world,citizen,plan,plan.actions[plan.cursor]);startAction(world,citizen,{...a,planId:plan.id,durationMinutes:a.durationMinutes||10},at);return true;}
+function extendProgramPlan(world,citizen,plan,completedAction,at,outcome){
+  const run=plan.programRun;
+  if(completedAction.type==='PICKUP')run.pickedUpId=completedAction.targetId;
+  if(['DESTROY','DISMANTLE'].includes(completedAction.type)){
+    run.salvageIds=(outcome?.salvageObjectIds||[]).slice(0,8);
+    const instruction=run.steps[run.nextStep-1];
+    if(outcome?.destroyed===false&&plan.cursor===plan.actions.length&&run.attempt<Number(instruction?.attempts||1)){
+      run.attempt++;
+      plan.actions.push(plan.actions[plan.cursor-1]);
+      return;
+    }
+    for(const id of run.salvageIds){
+      const object=world.objects.find(item=>item.id===id);
+      if(object)observeObject(world,citizen,object,at);
+    }
+  }
+  if(plan.cursor<plan.actions.length)return;
+  while(run.nextStep<run.steps.length){
+    const step=run.steps[run.nextStep++];
+    const actions=bindProgramInstruction(world,citizen,step,at,run,constructionOpportunity);
+    if(!actions.length&&step.optional)continue;
+    if(!actions.length)throw new Error(`program_instruction_unavailable:${step.type}:${step.selector}`);
+    const validation=validateCognitiveProposal(world,citizen,{actions,concepts:[]});
+    if(!validation.ok)throw new Error(validation.reason);
+    run.attempt=1;
+    plan.actions.push(...actions);
+    return;
+  }
+}
+
+export function continuePlan(world,citizen,completedAction,at,outcome){
+  if(!completedAction.planId)return false;
+  const plan=citizen.plans.find(p=>p.id===completedAction.planId);
+  if(!plan||plan.status!=='active')return false;
+  plan.cursor++;
+  if(plan.programRun)extendProgramPlan(world,citizen,plan,completedAction,at,outcome);
+  if(plan.cursor>=plan.actions.length){
+    plan.status='completed';
+    delete plan.programRun;
+    if(citizen.activeGoal)citizen.activeGoal.lastPlanCompletedWorldMinute=at;
+    citizen.cognition.pending=true;
+    return false;
+  }
+  const action=preparePlannedAction(world,citizen,plan,plan.actions[plan.cursor]);
+  startAction(world,citizen,{...action,planId:plan.id,durationMinutes:action.durationMinutes||10},at);
+  return true;
+}
 export function survivalFallback(world,citizen){if(!citizen.alive||citizen.currentActionId)return null;const b=citizen.body,ambient=Number(world.environment?.temperatureC??18);if(ambient<5||ambient>36){const structures=[...(world.buildings||[]),...(world.objects||[]).filter(o=>o.kind==='temporary_shelter'&&o.quantity>0)].filter(x=>knowsEntity(citizen,x.id)).sort((a,b)=>dist(citizen.position,a.position)-dist(citizen.position,b.position));const s=structures[0];if(s&&dist(citizen.position,s.position)>1)return {source:'reflex',concepts:[],actions:[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(dist(citizen.position,s.position)*2)),targetId:s.id,targetPosition:s.position,purpose:'survival',concepts:[]},{type:'REST',durationMinutes:30,purpose:'survival'}]};}const infant=b.ageMinutes<2*525600;if(infant&&(b.hydration<55||b.calories<55||b.sleepPressure>75)){const caregiver=Object.keys(citizen.relationships||{})[0]||citizen.knownEntityIds.find(id=>id!==citizen.id);return caregiver?{source:'reflex',concepts:[],actions:[{type:'COMMUNICATE',durationMinutes:2,targetId:caregiver,purpose:'survival',payload:{primitiveSignal:'need'}},{type:'REST',durationMinutes:8,purpose:'survival'}]}:{source:'reflex',concepts:[],actions:[{type:'REST',durationMinutes:8,purpose:'survival'}]};}if(!infant&&b.hydration<15)return nearestKnownResourcePlan(world,citizen,'water','DRINK');if(!infant&&b.calories<10)return nearestKnownResourcePlan(world,citizen,'food','EAT');if(b.sleepPressure>85){const shelters=[...(world.buildings||[]),...(world.objects||[]).filter(o=>o.kind==='temporary_shelter'&&o.quantity>0)].filter(x=>x.position&&knowsEntity(citizen,x.id)).sort((a,b)=>dist(citizen.position,a.position)-dist(citizen.position,b.position));const shelter=shelters[0];if(shelter&&dist(citizen.position,shelter.position)>1)return {source:'reflex',concepts:[],actions:[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(dist(citizen.position,shelter.position)*2)),targetId:shelter.id,targetPosition:shelter.position,purpose:'survival',concepts:[]},{type:'SLEEP',durationMinutes:240,purpose:'survival'}]};if(isSleepUnsafeTerrainKind(terrainAt(world,citizen.position.x,citizen.position.y).kind)){const dry=nearestDryLandPoint(world,citizen.position,10,{sleepSafe:true});if(dist(citizen.position,dry)>.1)return {source:'reflex',concepts:[],actions:[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(dist(citizen.position,dry)*2)),targetPosition:dry,purpose:'survival',concepts:[]},{type:'SLEEP',durationMinutes:240,purpose:'survival'}]};}return {source:'reflex',concepts:[],actions:[{type:'SLEEP',durationMinutes:240,purpose:'survival'}]};}if(b.hydration<35)return nearestKnownResourcePlan(world,citizen,'water','DRINK');if(b.calories<30)return nearestKnownResourcePlan(world,citizen,'food','EAT');return null;}
 function nearestKnownResourcePlan(world,citizen,type,terminal){const ds=world.resourceDeposits.filter(d=>d.type===type&&d.quantity>=(type==='water'?.7:.3)&&knows(citizen,resourceConceptId(d))).sort((a,b)=>dist(citizen.position,a.position)-dist(citizen.position,b.position));const d=ds[0];if(!d)return {source:'reflex',concepts:[],actions:[{type:'OBSERVE',durationMinutes:10,purpose:'orientation'}]};const distance=dist(citizen.position,d.position),concept=resourceConceptId(d);return {source:'reflex',concepts:[concept],actions:distance>1?[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(distance*2)),targetPosition:d.position,targetId:d.id,purpose:'biological_need',concepts:[concept]},{type:terminal,durationMinutes:5,targetId:d.id,purpose:'biological_need',concepts:[concept]}]:[{type:terminal,durationMinutes:5,targetId:d.id,purpose:'biological_need',concepts:[concept]}]};}
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}

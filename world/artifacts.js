@@ -64,7 +64,7 @@ export function beginConstruction(world,citizen,designId,site,objectIds,at=world
     o.holderId=null;
     citizen.possessions=(citizen.possessions||[]).filter(id=>id!==o.id);
   }
-  appendEvent(world,'CONSTRUCTION_STARTED',citizen.id,{projectId:p.id,designId,site:p.site,terrainKind:p.terrainKind,foundationFactor:p.foundationFactor,workRequiredMinutes:p.workRequiredMinutes,stagedMaterialObjectIds:p.stagedMaterialObjectIds,phase:p.phase,demandEvidence:p.demandEvidence,initiativeEvidence:p.initiativeEvidence},[],at);
+  appendEvent(world,'CONSTRUCTION_STARTED',citizen.id,{projectId:p.id,designId,site:p.site,terrainKind:p.terrainKind,foundationFactor:p.foundationFactor,workRequiredMinutes:p.workRequiredMinutes,stagedMaterialObjectIds:p.stagedMaterialObjectIds,phase:p.phase,demandEvidence:p.demandEvidence,...(p.initiativeEvidence?{initiativeEvidence:p.initiativeEvidence}:{})},[],at);
   return p;
 }
 export function prototypeEvidence(world,citizen,inputObjectIds){

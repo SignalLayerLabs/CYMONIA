@@ -206,6 +206,60 @@ export function proposeBuildSite(world,citizen,at=world.clock.worldMinute){
   return candidates[0]?.site||null;
 }
 
+export function constructionOpportunity(world,citizen,at=world.clock.worldMinute,
+  inventory=attentionWindow(heldObjects(world,citizen),12,citizen,at),facts=null){
+  if(inventory.length<2)return null;
+  const heldFacts=facts??new Map(inventory.map(object=>[object.id,knowledgeForEntity(citizen,object.id)]));
+  const testedHeld=inventory.filter(object=>heldFacts.get(object.id).length);
+  if(testedHeld.length>=2&&!world.projects.some(project=>project.status==='construction'&&project.initiatorId===citizen.id)){
+    // Demand is evaluated where the Citizen currently lives/experiences the
+    // problem, BEFORE looking for empty land. Empty land is not itself demand.
+    const demand=constructionDemand(world,citizen,citizen.position,at);
+    const inputObjectIds=testedHeld.map(object=>object.id);
+    const initiative=!demand.shouldBuild&&prototypeEvidence(world,citizen,inputObjectIds);
+    if(demand.shouldBuild||initiative){
+      const conceptsForBuild=[...new Set(testedHeld.flatMap(object=>heldFacts.get(object.id).map(entry=>entry.concept)))].slice(0,12);
+      const site=proposeBuildSite(world,citizen,at);
+      if(site)return {
+        family:'build',
+        key:`build:new:${Math.floor(site.x)}:${Math.floor(site.y)}`,
+        utility:initiative?.34+.18*clamp01(citizen.psychology?.confidence)+.18*clamp01(citizen.psychology?.curiosity):.06+demand.score*.52,
+        inventoryFit:1,
+        knowledgeGap:.06,
+        novelty:.10,
+        effort:.34,
+        risk:.18,
+        proposal:proposal('build',conceptsForBuild,[
+          ...(dist(citizen.position,site)>1.2?[{
+            type:'MOVE',
+            durationMinutes:Math.max(4,Math.ceil(dist(citizen.position,site)*2)),
+            targetPosition:site,
+            purpose:'construct',
+            concepts:conceptsForBuild
+          }]:[]),
+          {
+            type:'BUILD',
+            durationMinutes:15,
+            purpose:'construct',
+            concepts:conceptsForBuild,
+            payload:{
+              inputObjectIds,
+              site,
+              workMinutes:240,
+              form:initiative?'platform':'structure',
+              reasonSummary:initiative?'citizen_material_trial':'observed_unsheltered_need',
+              reasonConceptIds:conceptsForBuild,
+              ...(initiative?{initiative:'material_trial'}:{demandEvidence:demand.evidence})
+            }
+          }
+        ])
+      };
+    }
+  }
+
+  return null;
+}
+
 export function enumerateAffordances(world,citizen,at=world.clock.worldMinute){
   if(!citizen?.alive||citizen.currentActionId)return [];
   const candidates=[],held=heldObjects(world,citizen);
@@ -365,52 +419,8 @@ export function enumerateAffordances(world,citizen,at=world.clock.worldMinute){
     });
   }
 
-  const testedHeld=heldAttention.filter(object=>heldFacts.get(object.id).length);
-  if(testedHeld.length>=2&&!activeProjects.some(project=>project.initiatorId===citizen.id)){
-    // Demand is evaluated where the Citizen currently lives/experiences the
-    // problem, BEFORE looking for empty land. Empty land is not itself demand.
-    const demand=constructionDemand(world,citizen,citizen.position,at);
-    const inputObjectIds=testedHeld.map(object=>object.id);
-    const initiative=!demand.shouldBuild&&prototypeEvidence(world,citizen,inputObjectIds);
-    if(demand.shouldBuild||initiative){
-      const conceptsForBuild=[...new Set(testedHeld.flatMap(object=>heldFacts.get(object.id).map(entry=>entry.concept)))].slice(0,12);
-      const site=proposeBuildSite(world,citizen,at);
-      if(site)candidates.push({
-        family:'build',
-        key:`build:new:${Math.floor(site.x)}:${Math.floor(site.y)}`,
-        utility:initiative?.34+.18*clamp01(citizen.psychology?.confidence)+.18*clamp01(citizen.psychology?.curiosity):.06+demand.score*.52,
-        inventoryFit:1,
-        knowledgeGap:.06,
-        novelty:.10,
-        effort:.34,
-        risk:.18,
-        proposal:proposal('build',conceptsForBuild,[
-          ...(dist(citizen.position,site)>1.2?[{
-            type:'MOVE',
-            durationMinutes:Math.max(4,Math.ceil(dist(citizen.position,site)*2)),
-            targetPosition:site,
-            purpose:'construct',
-            concepts:conceptsForBuild
-          }]:[]),
-          {
-            type:'BUILD',
-            durationMinutes:15,
-            purpose:'construct',
-            concepts:conceptsForBuild,
-            payload:{
-              inputObjectIds,
-              site,
-              workMinutes:240,
-              form:initiative?'platform':'structure',
-              reasonSummary:initiative?'citizen_material_trial':'observed_unsheltered_need',
-              reasonConceptIds:conceptsForBuild,
-              ...(initiative?{initiative:'material_trial'}:{demandEvidence:demand.evidence})
-            }
-          }
-        ])
-      });
-    }
-  }
+  const construction=constructionOpportunity(world,citizen,at,heldAttention,heldFacts);
+  if(construction)candidates.push(construction);
 
   candidates.push(exploreCandidate(world,citizen,at));
   candidates.push({family:'rest',key:'rest',utility:.04+clamp01(citizen.body.sleepPressure/100)*.35+nightPressure(world)*.1,novelty:0,effort:0,risk:0,proposal:proposal('rest',[],[{type:'REST',durationMinutes:20,purpose:'self_directed',concepts:[]}])});
@@ -465,7 +475,7 @@ function stableCandidateOrder(world,citizen,a,b,at){
 export function chooseAffordance(world,citizen,at=world.clock.worldMinute,{includeProgram=false,accept=null}={}){
   const candidates=enumerateAffordances(world,citizen,at);
   if(!candidates.length)return null;
-  const routines=includeProgram?availablePrograms(world,citizen,at,hash32(`${citizen.id}|${at}`)):[];
+  const routines=includeProgram?availablePrograms(world,citizen,at,hash32(`${citizen.id}|${at}`),constructionOpportunity):[];
   let considered=0;
   for(const routine of routines){
     const action=routine.actions.find(item=>item.type!=='MOVE'),utilities={CARE:.34,REST:.1,OBSERVE:.08};
