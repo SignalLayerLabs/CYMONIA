@@ -151,13 +151,13 @@ export class SovereignRenderer{
       else{
         ctx.save();ctx.translate(p.x,p.y+bob);ctx.rotate(pose?.rotation||0);ctx.scale(pose?.scaleX||1,pose?.scaleY||1);
         if(e.kind==='debris'){ctx.scale(1,.6);ctx.rotate((artHash(e.id)-.5)*.3);}
+        if(e.condition!=null&&Number(e.condition)<.75){
+          ctx.filter=`brightness(${1-(1-clamp(Number(e.condition),0,1))*.32})`;
+        }
         if(!this.art.drawEntry(ctx,e,0,0,z,flip)){
           if(e.kind==='citizen')this.drawCitizen(ctx,e,{x:0,y:0},light,minute);
           else if(e.kind!=='scenery'){ctx.fillStyle='#c4a66a';ctx.fillRect(-4*z,-8*z,8*z,8*z);}
         }
-        // Damage darkens the existing canonical structure/artifact, without
-        // creating a replacement building or inventing structural progress.
-        if(e.condition!=null&&Number(e.condition)<.75){ctx.globalCompositeOperation='source-atop';ctx.globalAlpha=(1-clamp(Number(e.condition),0,1))*.32;ctx.fillStyle='#453a29';ctx.fillRect(-e.size*z/2,-(f?e.size*z*f.h/f.w:40*z),e.size*z,(f?e.size*z*f.h/f.w:40*z));}
         ctx.restore();
       }
       if(e.kind==='project'){ctx.fillStyle='#2b3024';ctx.fillRect(p.x-22*z,p.y+7*z,44*z,3*z);ctx.fillStyle='#d8bd76';ctx.fillRect(p.x-22*z,p.y+7*z,44*z*e.progress,3*z);}

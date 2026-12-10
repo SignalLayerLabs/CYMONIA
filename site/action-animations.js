@@ -63,8 +63,9 @@ export function actionContextShapes(context,nowMs,targetVector={x:12,y:0},heatVe
   const {animation:a,held,tool,target,heat}=context,w=Math.sin(finite(nowMs)/a.frameMs*Math.PI/2),shapes=[];
   const rect=(x,y,width,height,color,alpha=1)=>shapes.push({kind:'rect',x,y,width,height,color,alpha});
   const line=(x,y,x2,y2,color,width=1,alpha=1)=>shapes.push({kind:'line',x,y,x2,y2,color,width,alpha});
-  if(held){const color=materialColor(held),low=['pickup','drop'].includes(a.family),height=low?-4-5*(w+1)/2:-12;
-    rect(2,height,7,5,color);line(2,height,9,height,0xd4c29b,.7);
+  if(held&&['carry','transfer','drop'].includes(a.family)){
+    const y=a.family==='drop'?-6-w*2:-10+w;
+    shapes.push({kind:'ellipse',x:4,y,rx:2.8,ry:1.9,color:materialColor(held),alpha:1});
   }
   if(tool){const x=7+w*2,y=-12-w*3;line(3,-9,x,y,0x8d6d45,1.4);rect(x-1,y-2,4,2,materialColor(tool));}
   if(target){
@@ -91,8 +92,27 @@ export function actionContextShapes(context,nowMs,targetVector={x:12,y:0},heatVe
 }
 const css=color=>`#${color.toString(16).padStart(6,'0')}`;
 export function drawActionContextCanvas(ctx,shapes){
-  ctx.save();for(const s of shapes){ctx.globalAlpha=s.alpha;if(s.kind==='rect'){ctx.fillStyle=css(s.color);ctx.fillRect(s.x,s.y,s.width,s.height);}else{ctx.strokeStyle=css(s.color);ctx.lineWidth=s.width;ctx.beginPath();ctx.moveTo(s.x,s.y);ctx.lineTo(s.x2,s.y2);ctx.stroke();}}ctx.restore();
+  ctx.save();
+  for(const s of shapes){
+    ctx.globalAlpha=s.alpha;
+    if(s.kind==='line'){
+      ctx.strokeStyle=css(s.color);ctx.lineWidth=s.width;ctx.beginPath();ctx.moveTo(s.x,s.y);ctx.lineTo(s.x2,s.y2);ctx.stroke();
+    }else{
+      ctx.fillStyle=css(s.color);
+      if(s.kind==='ellipse'){ctx.beginPath();ctx.ellipse(s.x,s.y,s.rx,s.ry,0,0,Math.PI*2);ctx.fill();}
+      else ctx.fillRect(s.x,s.y,s.width,s.height);
+    }
+  }
+  ctx.restore();
 }
 export function drawActionContextPixi(graphics,shapes){
-  graphics.clear();for(const s of shapes)if(s.kind==='rect')graphics.rect(s.x,s.y,s.width,s.height).fill({color:s.color,alpha:s.alpha});else graphics.moveTo(s.x,s.y).lineTo(s.x2,s.y2).stroke({color:s.color,alpha:s.alpha,width:s.width});
+  graphics.clear();
+  for(const s of shapes){
+    if(s.kind==='line')graphics.moveTo(s.x,s.y).lineTo(s.x2,s.y2).stroke({color:s.color,alpha:s.alpha,width:s.width});
+    else{
+      if(s.kind==='ellipse')graphics.ellipse(s.x,s.y,s.rx,s.ry);
+      else graphics.rect(s.x,s.y,s.width,s.height);
+      graphics.fill({color:s.color,alpha:s.alpha});
+    }
+  }
 }

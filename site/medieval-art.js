@@ -9,6 +9,14 @@ export const isoPoint=(x,y,elevation=0)=>({x:(x-y)*ISO_X,y:(x+y)*ISO_Y-elevation
 export const isoInverse=(x,y)=>({x:(x/ISO_X+y/ISO_Y)/2,y:(y/ISO_Y-x/ISO_X)/2});
 export function spriteBounds(frame,size,x,y){const height=size*frame.h/frame.w;return{x:x-size/2,y:y-height*.94,width:size,height};}
 export const ATLAS_URL=new URL('./assets/medieval-atlas.png',import.meta.url).href;
+// The painted assets overlap the nominal 4×4 grid. These rectangles include
+// each silhouette's soft edge and exclude pixels from neighboring sprites.
+const BASE_ATLAS_FRAMES=[
+  [15,20,294,302],[370,10,209,315],[631,18,299,305],[950,84,297,232],
+  [18,390,286,232],[322,360,298,262],[631,332,311,296],[944,349,300,269],
+  [10,668,294,231],[328,693,290,201],[639,692,288,208],[957,634,286,278],
+  [78,922,155,284],[412,941,134,266],[711,931,137,279],[1028,936,148,274],
+].map(([x,y,w,h])=>({x,y,w,h}));
 export const SLEEP_ATLAS_URL=new URL('./assets/medieval-sleep-atlas.png',import.meta.url).href;
 export const CITIZEN_ATLAS_URLS=['blue','rust','green','linked'].map(name=>new URL(`./assets/citizen-${name}-states.png`,import.meta.url).href);
 export const ANIMATED_CITIZEN_ATLAS_URLS=['blue','rust','green','linked'].map(name=>new URL(`./assets/citizen-${name}-animated.png`,import.meta.url).href);
@@ -71,7 +79,6 @@ export class MedievalArt{
     });
   }
   measureFrames(atlas=this.atlas,kind='base'){
-    // Base atlas is 4x4; sleep atlas is 2x2.
     const canvas=document.createElement('canvas');canvas.width=atlas.width;canvas.height=atlas.height;
     const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(atlas,0,0);
     const {data}=ctx.getImageData(0,0,canvas.width,canvas.height);
@@ -91,8 +98,13 @@ export class MedievalArt{
       return;
     }
 
-    const cols=kind==='sleep'?2:4;
-    const rows=kind==='sleep'?2:4;
+    if(kind==='base'){
+      this.frames=BASE_ATLAS_FRAMES;
+      this.pixelData=data;
+      return;
+    }
+
+    const cols=2,rows=2;
     const frameCount=cols*rows;
     const cw=canvas.width/cols;
     const ch=canvas.height/rows;
@@ -122,13 +134,8 @@ export class MedievalArt{
         : {x:ox,y:oy,w:1,h:1};
     }
 
-    if(kind==='sleep'){
-      this.sleepFrames=frames;
-      this.sleepPixelData=data;
-    }else{
-      this.frames=frames;
-      this.pixelData=data;
-    }
+    this.sleepFrames=frames;
+    this.sleepPixelData=data;
   }
   atlasFor(e){
     if(e.atlas?.startsWith('animated:'))return this.animatedCitizenAtlases?.[Number(e.atlas.split(':')[1])]||{frames:[]};

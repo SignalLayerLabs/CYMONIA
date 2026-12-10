@@ -25,12 +25,23 @@ try{
       const {actionAnimation,actionVisualContext,actionContextShapes,ANIMATED_SPRITE_STATES}=await import('/action-animations.js');
       const check=(value,message)=>{if(!value)throw new Error(message);},r=renderer,art=r.art;
       check(art.animatedCitizenAtlases.filter(Boolean).length===4,'all four animated identities load');
+      const baseAtlas=art.atlasFor({atlas:'base'});
+      for(const index of [4,5,6,7]){
+        const {x,y,w,h}=baseAtlas.frames[index];
+        const alpha=(dx,dy)=>baseAtlas.pixels[((y+dy)*baseAtlas.image.width+x+dx)*4+3];
+        for(let dx=0;dx<w;dx++)check(alpha(dx,0)<=24&&alpha(dx,h-1)<=24,`structure ${index}: no neighbor above or below`);
+        for(let dy=0;dy<h;dy++)check(alpha(0,dy)<=24&&alpha(w-1,dy)<=24,`structure ${index}: no neighbor beside it`);
+      }
       const citizens=types.map((type,i)=>({id:`graphics2:${i}`,kind:i%4===3?'HUMAN_LINKED':'GENESIS',alive:true,position:{x:43+(i%6)*3,y:43+Math.floor(i/6)*3},currentAction:{type,startedWorldMinute:0,endsWorldMinute:100}}));
       const objects=citizens.map((c,i)=>({id:`target:${i}`,kind:i%5===0?'debris':'resource',material:i%2?'timber':'stone',quantity:1,massPerUnitKg:2,condition:.6,holderId:null,position:{x:c.position.x-1,y:c.position.y}}));
       citizens.forEach((c,i)=>{c.currentAction.targetId=objects[i].id;});
       objects.push({id:'held',kind:'artifact',material:'ore',quantity:1,massPerUnitKg:.5,condition:1,holderId:citizens[7].id,position:{...citizens[7].position}});
       objects[11].temperatureC=420;objects[11].burning=true;
-      const state={worldId:'graphics2',seed:20260915,clock:{worldMinute:0,realEpochMs:null},citizens,objects,resourceDeposits:[],projects:[],buildings:[]};
+      const buildings=[
+        {id:'house',designId:'cottage',position:{x:52,y:47},massKg:30,condition:.5},
+        {id:'hall',designId:'hall',position:{x:48,y:52},massKg:70,condition:1},
+      ];
+      const state={worldId:'graphics2',seed:20260915,clock:{worldMinute:0,realEpochMs:null},citizens,objects,resourceDeposits:[],projects:[],buildings};
       r.setState(state);Object.assign(r.camera,{x:50,y:50,width:1440,height:1000,zoom:3});
       const ctx=r.canvas.getContext('2d');
       if(mode==='gpu')check(r.gpu.ready,'real Pixi WebGL initializes');
