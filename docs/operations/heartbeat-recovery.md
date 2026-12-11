@@ -23,6 +23,8 @@ The Worker now has a minute Cron Trigger. Each invocation sends three independen
 
 The binding-only `/world/runtime-heartbeat` route records the last scheduler arrival in memory without an extra durable write. The public Worker rejects its corresponding route; health exposes the arrival timestamp for verification. A reset clears this observation until another real scheduled request arrives. Three renewals per minute add 4,320 Durable Object requests per day. Existing alarm, persistence and neuron budgets remain enforced.
 
+When a mature world falls more than one physics pulse behind, the runtime can advance for up to two regular checkpoint intervals before starting the next full snapshot. This lets fast catch-up pulses reduce the backlog between expensive writes. Recovery seals still take priority.
+
 `scripts/verify_autonomous_world.mjs` waits for a scheduler heartbeat and healthy lag, allowing Cloudflare's documented fifteen-minute cron propagation window. It then reads baseline health and state and makes no Observer requests for five minutes. This covers two normal checkpoint intervals in the mature world. The check requires at least 200 durable world minutes, fresh scheduler activity, lag below 120 world minutes and real changes in citizen state. CI runs this after deployment. For a longer production check, use `node scripts/verify_autonomous_world.mjs --quiet-ms 600000` with Observer tabs closed.
 
 References: [Durable Object limits](https://developers.cloudflare.com/durable-objects/platform/limits/) and [Cron Trigger propagation](https://developers.cloudflare.com/workers/configuration/cron-triggers/).
