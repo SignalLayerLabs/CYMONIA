@@ -191,6 +191,21 @@ test('successful cognition shares a planned checkpoint instead of forcing a save
   assert.equal(instance.pendingCheckpoint,false);
 });
 
+test('a late mature world uses spare physics pulses before starting another expensive checkpoint',async t=>{
+  const {instance,saved}=pulseRuntime(t);
+  t.mock.method(Date,'now',()=>300000);
+  instance.lastSnapshotChunkCount=20;
+  instance.yieldRuntime=async()=>{};
+  const cadence=instance.checkpointIntervalWorldMinutes();
+  for(let i=0;i<30&&!instance.pendingCheckpoint;i++)await instance.tick(30,360,{maxSegments:30,deferCheckpoint:true});
+  const minute=instance.world.clock.worldMinute;
+  assert.ok(minute>=2*cadence,`checkpoint started during avoidable catch-up at minute ${minute}`);
+  assert.ok(minute<=2*cadence+30,'an overdue mature world still limits its uncommitted simulation');
+  await instance.tick(30,360,{maxSegments:30,deferCheckpoint:true});
+  assert.deepEqual(saved,[{minute,options:{forceSeal:false}}]);
+  assert.ok(!instance.world.ledger.some(event=>event.type==='RUNTIME_LAG_REBASED'));
+});
+
 test('local-only autonomy saves a scheduled checkpoint without invoking the external strategist',async t=>{
   const {instance,saved}=pulseRuntime(t);
   instance.env.AUTONOMOUS_WORKERS_AI='false';

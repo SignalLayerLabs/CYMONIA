@@ -792,6 +792,7 @@ export class SovereignWorld {
       onProgress:()=>this.yieldRuntime({syncStorage:false}),
       packedKnowledge:'shared-indices-v1',
       binaryParts:true,
+      binaryPartPoolSize:releaseResidentCaches?partsPerTransaction:0,
       publicSnapshot,
       onPart:part=>{
         if(chunkCount>=MAX_STAGED_SNAPSHOT_PARTS)throw new Error('sovereign_snapshot_exceeds_staging_limit');
@@ -1117,9 +1118,14 @@ export class SovereignWorld {
         this.lastPersistedWorldMinute ?? this.world.clock.worldMinute
       );
 
-      const checkpointDue=
-        this.world.clock.worldMinute-lastPersisted >=
-        this.checkpointIntervalWorldMinutes();
+      const minutesSinceCheckpoint=this.world.clock.worldMinute-lastPersisted;
+      const checkpointInterval=this.checkpointIntervalWorldMinutes();
+      // Repeated full snapshots can take longer than the small batch of
+      // physics they publish. A late mature world can use another bounded
+      // interval to catch up before paying for the next full snapshot.
+      const catchingUp=deferCheckpoint&&this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT&&
+        progress.lagWorldMinutes>ALARM_MAX_ADVANCE_WORLD_MINUTES&&minutesSinceCheckpoint<2*checkpointInterval;
+      const checkpointDue=minutesSinceCheckpoint>=checkpointInterval&&!catchingUp;
 
       const forceSeal=Boolean(progress.recovered||progress.trimmedMemories);
       let cognitionChanged=false;

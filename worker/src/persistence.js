@@ -192,9 +192,12 @@ export async function encodeWorldSnapshotParts(world,{
   jsonPrefix='',
   jsonSuffix='',
   binaryParts=false,
+  binaryPartPoolSize=0,
   publicSnapshot=null,
 }={}){
   const limit=Math.max(1024,Math.floor(Number(maxCodeUnits)||256*1024));
+  if(binaryPartPoolSize&&(!binaryParts||!onPart||!Number.isSafeInteger(binaryPartPoolSize)||binaryPartPoolSize<1))
+    throw new Error('sovereign_binary_part_pool_requires_sink');
   const snapshot={...world,clock:{...clock},ledgerHead};
   if(world.runtime){
     snapshot.runtime={...world.runtime};
@@ -256,6 +259,7 @@ export async function encodeWorldSnapshotParts(world,{
   };
   const state={value:`${SNAPSHOT_ENCODING}:`};
   let binaryBuffer=null,binaryLength=0;
+  const binaryPartPool=binaryPartPoolSize?[]:null;
   const reader=input.pipeThrough(new CompressionStream('gzip')).getReader();
   let carry=new Uint8Array(0);
 
@@ -268,7 +272,14 @@ export async function encodeWorldSnapshotParts(world,{
         :new Uint8Array(item.value);
       if(binaryParts){
         for(let offset=0;offset<chunk.length;){
-          binaryBuffer??=new Uint8Array(limit);
+          if(!binaryBuffer){
+            // A pooled sink must release each whole batch before returning
+            // from its last onPart call. Earlier parts stay distinct in it.
+            if(binaryPartPool){
+              const slot=partCount%binaryPartPoolSize;
+              binaryBuffer=binaryPartPool[slot]??=new Uint8Array(limit);
+            }else binaryBuffer=new Uint8Array(limit);
+          }
           const count=Math.min(limit-binaryLength,chunk.length-offset);
           binaryBuffer.set(chunk.subarray(offset,offset+count),binaryLength);
           binaryLength+=count;offset+=count;

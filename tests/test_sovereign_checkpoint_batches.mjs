@@ -65,18 +65,26 @@ test('a compressed production-size checkpoint bounds each new SQLite staging bat
   const {storage,instance}=await fixture(t);
   instance.lastSnapshotChunkCount=18;
   const exec=storage.sql.exec,transaction=storage.transactionSync;
+  const buffers=new Set();
   let partsInTransaction=0,largestBatch=0;
   storage.transactionSync=callback=>{
     partsInTransaction=0;
     return transaction(callback);
   };
   storage.sql.exec=(query,...args)=>{
-    if(query.includes('INSERT INTO world_state_chunks_v2'))largestBatch=Math.max(largestBatch,++partsInTransaction);
+    if(query.includes('INSERT INTO world_state_chunks_v2')){
+      largestBatch=Math.max(largestBatch,++partsInTransaction);
+      buffers.add(args[1].buffer);
+    }
     return exec(query,...args);
   };
   const before=instance.readPersistenceBudget().rowsWritten;
   const saved=await instance.persist();
   assert.ok(saved.chunkCount>=5);
   assert.equal(largestBatch,2);
+  assert.equal(buffers.size,2,'staging reuses only the buffers in the current batch');
   assert.equal(instance.readPersistenceBudget().rowsWritten-before,saved.rowWrites);
+  storage.sql.exec=exec;storage.transactionSync=transaction;
+  const {instance:restored}=await wake(storage);
+  assert.equal(restored.world.runtime.batchProbe,instance.world.runtime.batchProbe);
 });

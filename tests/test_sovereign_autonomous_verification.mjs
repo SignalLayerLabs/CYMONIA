@@ -31,13 +31,23 @@ test('autonomous verification rejects a stalled heartbeat, a lagging clock and a
   }
 });
 
-test('the CI command defaults to a genuine three-minute quiet interval',async()=>{
-  const {quietIntervalMs}=await import('../scripts/verify_autonomous_world.mjs');
+test('the CI command observes enough time for two mature checkpoints and maintains the advancement rate',async()=>{
+  const {quietIntervalMs,minimumAutonomousAdvance}=await import('../scripts/verify_autonomous_world.mjs');
   assert.equal(typeof quietIntervalMs,'function','CLI quiet interval parsing is missing');
-  assert.equal(quietIntervalMs([]),180000);
+  assert.equal(quietIntervalMs([]),300000);
+  assert.equal(minimumAutonomousAdvance(180000),120);
+  assert.equal(minimumAutonomousAdvance(300000),200);
+  assert.equal(minimumAutonomousAdvance(600000),480);
   assert.equal(quietIntervalMs(['--quiet-ms','600000']),600000);
   assert.throws(()=>quietIntervalMs(['--quiet-ms']));
   assert.throws(()=>quietIntervalMs(['--quiet-ms','1000']));
+});
+
+test('a single mature checkpoint cannot satisfy the default autonomous proof',async()=>{
+  const {minimumAutonomousAdvance,quietIntervalMs}=await import('../scripts/verify_autonomous_world.mjs');
+  const verify=await validator(),{a,b,sa,sb}=fixture();
+  b.world_minute=a.world_minute+112;
+  assert.throws(()=>verify(a,b,sa,sb,300000,{minAdvanceMinutes:minimumAutonomousAdvance(quietIntervalMs([]))}),/112\/200/);
 });
 
 test('the final read cannot rescue a checkpoint and count it as unattended advancement',async()=>{
