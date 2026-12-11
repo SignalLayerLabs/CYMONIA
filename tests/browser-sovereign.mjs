@@ -303,7 +303,7 @@ try {
   await page.locator('#closeInspector').click();
 
   await page.locator('#worldCanvas').evaluate((canvas,id)=>canvas.dispatchEvent(new CustomEvent('worldselect',{detail:{id}})),recoveredId);
-  assert.equal(await page.locator('#inspectorBody h2').innerText(),'02');
+  assert.equal(await page.locator('#inspectorBody h2').innerText(),'01');
   assert.equal(JSON.parse(await page.evaluate(()=>window.render_game_to_text())).selectedId,recoveredId);
   await page.locator('#closeInspector').click();
 
@@ -311,8 +311,8 @@ try {
   assert.equal(await page.locator('#historyCategory').inputValue(),'dialogue');
   const dialogue=page.locator('#historyTimeline .dialogue-entry');
   assert.equal(await dialogue.count(),2);
-  assert.match(await dialogue.first().innerText(),/GitHub <member> → 02[\s\S]*Warns of danger/);
-  assert.match(await dialogue.last().innerText(),/01 → 02[\s\S]*“nuto”[\s\S]*Water source[\s\S]*Listener did not recognize the words/);
+  assert.match(await dialogue.first().innerText(),/GitHub <member> → 01[\s\S]*Warns of danger/);
+  assert.match(await dialogue.last().innerText(),/02 → 01[\s\S]*“nuto”[\s\S]*Water source[\s\S]*Listener did not recognize the words/);
   assert.equal(await page.locator('#historyTimeline member').count(),0);
   await page.locator('#historySearch').fill('water source');
   assert.equal(await dialogue.count(),1);
@@ -348,7 +348,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('.truth-badge')?.dataset.mode==='REPLAY');
   assert.equal(await dialogue.count(),2);
   assert.match(await page.locator('#historyTimeline [role="status"]').innerText(),/Last confirmed conversations/);
-  assert.match(await dialogue.first().innerText(),/GitHub <member> → 02/);
+  assert.match(await dialogue.first().innerText(),/GitHub <member> → 01/);
 
   assert.deepEqual(
     errors,

@@ -11,8 +11,10 @@ function dateLabel(min){const m=Math.max(0,Math.floor(min)),year=Math.floor(m/52
 function climateState(w){const minute=worldMinute(w),dayPhase=Number(w.environment?.dayPhase??((minute%1440)/1440)),seasonPhase=Number(w.environment?.seasonPhase??((minute%525600)/525600)),temperature=Number(w.environment?.temperatureC??18),rain=Number(w.environment?.precipitation??0),seasons=['DEEPWINTER','THAW','HIGHSUN','HARVEST'],season=seasons[Math.floor((((seasonPhase+.125)%1)+1)%1*4)%4];return{dayPhase,season,temperature,rain,night:dayPhase<.21||dayPhase>.79};}
 function indexCitizenLabels(citizens){
   let number=0;
-  // The canonical roster appends new citizens and retains those who have died.
-  return new Map(citizens.map(citizen=>[citizen.id,citizen.kind==='HUMAN_LINKED'
+  // The replacement cohort gets the first numbers. The roster then appends
+  // new citizens and retains those who have died.
+  const roster=[...citizens.filter(c=>c.kind==='SYSTEM_RECOVERY'),...citizens.filter(c=>c.kind!=='SYSTEM_RECOVERY')];
+  return new Map(roster.map(citizen=>[citizen.id,citizen.kind==='HUMAN_LINKED'
     ?citizen.selfName||citizen.observerDisplayName||citizen.id
     :String(++number).padStart(2,'0')]));
 }
