@@ -16,7 +16,7 @@ const numeric=key=>typeof key==='string'&&/^(0|[1-9][0-9]*)$/.test(key);
 const ownedString=value=>typeof value==='string'?JSON.parse(JSON.stringify(value)):value;
 function undefinedConcepts(concepts){
   const absent=[];
-  for(let i=0;i<concepts.length;i++)if(concepts[i]===undefined)absent.push(i);
+  for(let i=0;i<concepts.length;i++)if(concepts.at(i)===undefined)absent.push(i);
   return absent;
 }
 function restoreAbsentConcepts(concepts,indices=[]){
@@ -25,12 +25,6 @@ function restoreAbsentConcepts(concepts,indices=[]){
     throw new Error('knowledge_absent_concept_mask_invalid');concepts[index]=undefined;}
 }
 
-// Keep the wire arrays while materializing one typed page column at a time.
-// The same physical page can appear in many citizens' checkpoint directories.
-class CheckpointPageColumn {
-  constructor(values){this.values=values;}
-  toJSON(){return Array.from(this.values);}
-}
 // Keep the existing array interface while owning compact numeric storage.
 // Cold restore owns exactly its existing rows; append growth adds at most half
 // a column of spare capacity instead of duplicating all mature-world indices.
@@ -73,6 +67,17 @@ function indexColumn(source=[],boolean=false,minimumBytes=2,encode=null){
 }
 
 export function knowledgeColumnBatch(column){return columnStorage.get(column)?.batch;}
+
+export function checkpointColumn(length,at){
+  const batch=(start,end)=>{
+    const values=new Array(end-start);
+    for(let i=start;i<end;i++)values[i-start]=at(i);
+    return values;
+  };
+  const column={length,at,toJSON:()=>batch(0,length)};
+  columnStorage.set(column,{batch});
+  return column;
+}
 
 // The two largest logical columns contain many references to the same
 // immutable strings. Keep ownership and ordering private in each column,
@@ -520,7 +525,9 @@ class ArchivedKnowledge {
       if(directory.archive&&directory.archive!==this.archive)throw new Error('knowledge_checkpoint_archive_mismatch');
       directory.archive=this.archive;
     }
-    const ids=new Set(this.rows),bins=new Set(),pages=[];
+    const ids=new Set(),bins=new Set(),pages=[];
+    const readRow=columnStorage.get(this.rows).read;
+    for(let i=0,size=this.rows.length;i<size;i++)ids.add(readRow(i));
     // Restore walks citizens in wire order and already shares bin and page
     // maps. Write immutable descriptors with their first referencing citizen.
     for(const id of ids){
@@ -532,11 +539,13 @@ class ArchivedKnowledge {
         directory?.bins.add(p.binId);
       }
       pages.push({id,binId:p.binId,offset:p.offset,length:p.length,rawBytes:p.rawBytes,checksum:p.checksum,
-        ends:new CheckpointPageColumn(p.ends),endsChecksum:p.endsChecksum,activeBits:new CheckpointPageColumn(p.activeBits)});
+        ends:checkpointColumn(p.ends.length,i=>p.ends[i]),endsChecksum:p.endsChecksum,
+        activeBits:checkpointColumn(p.activeBits.length,i=>p.activeBits[i])});
       directory?.pages.add(id);
     }
-    const concepts=Array.from(this.concepts);
-    return {format:'knowledge-packed-v2',concepts,undefinedConcepts:undefinedConcepts(concepts),active:this.active,entities:Array.from(this.entities),
+    const concepts=checkpointColumn(this.concepts.length,i=>this.concepts.at(i));
+    const entities=checkpointColumn(this.entities.length,i=>this.entities.at(i));
+    return {format:'knowledge-packed-v2',concepts,undefinedConcepts:undefinedConcepts(this.concepts),active:this.active,entities,
       rows:this.rows,offsets:this.offsets,sourceCounts:this.sourceCounts,fallbackIds:[...this.fallbackIds],pages,
       bins:[...bins].map(id=>this.archive.bins.get(id))};
   }

@@ -5,7 +5,9 @@ export function verifyAutonomousSamples(a,b,sa,sb,nowMs,{minAdvanceMinutes=120,q
   assert.ok(a.ok&&b.ok,'canonical health unavailable');
   assert.equal(a.world_id,b.world_id,'canonical world identity changed');
   assert.equal(sa.worldId,a.world_id);assert.equal(sb.worldId,a.world_id);
-  assert.ok(b.world_minute-a.world_minute>=minAdvanceMinutes,'unattended canonical clock did not keep advancing');
+  const advancedMinutes=b.world_minute-a.world_minute;
+  assert.ok(advancedMinutes>=minAdvanceMinutes,
+    `unattended canonical clock did not keep advancing (${a.world_minute} to ${b.world_minute}, ${advancedMinutes}/${minAdvanceMinutes} minutes, lag ${b.lag_world_minutes})`);
   assert.ok(b.clock_high_water_mark>a.clock_high_water_mark,'unattended advancement was not persisted');
   assert.ok(Number.isFinite(b.last_checkpoint_real_ms)&&b.last_checkpoint_real_ms>a.last_checkpoint_real_ms&&
     b.last_checkpoint_real_ms<=quietEndedRealMs,'checkpoint must be saved during the quiet interval before its final read');
@@ -26,7 +28,7 @@ export function verifyAutonomousSamples(a,b,sa,sb,nowMs,{minAdvanceMinutes=120,q
   }
   assert.ok(moved||changedActions||changedBiology,'clock advanced without changing real citizen state');
   return {worldId:b.world_id,from:a.world_minute,to:b.world_minute,
-    advancedMinutes:b.world_minute-a.world_minute,lag:b.lag_world_minutes,
+    advancedMinutes,lag:b.lag_world_minutes,
     citizens:sb.citizens.length,moved,changedActions,changedBiology};
 }
 

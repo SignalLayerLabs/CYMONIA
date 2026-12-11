@@ -1,4 +1,5 @@
 import {knowledgeStorage} from '../../world/knowledge-storage.js';
+import {checkpointColumn} from './knowledge-archive.js';
 
 const MAX_STRINGS=65536,MAX_UNITS=2*1024*1024;
 const FORMAT='checkpoint-index-strings-v1',REFS='checkpoint-index-refs-v1';
@@ -40,12 +41,12 @@ function encodeRef(value,dictionary,undefinedAsNull=false){
 }
 export function checkpointIndexHeader(dictionary){return {format:FORMAT,strings:dictionary.strings};}
 export function encodeKnownIndex(values,dictionary){
-  return {format:REFS,refs:values.map(value=>encodeRef(value,dictionary))};
+  return {format:REFS,refs:checkpointColumn(values.length,i=>encodeRef(values[i],dictionary))};
 }
 export function encodeKnowledgeIndex(saved,dictionary){
   return {...saved,format:'knowledge-packed-v3',
-    concepts:saved.concepts.map(value=>encodeRef(value,dictionary,true)),
-    entities:saved.entities.map(value=>encodeRef(value,dictionary)),
+    concepts:checkpointColumn(saved.concepts.length,i=>encodeRef(saved.concepts.at(i),dictionary,true)),
+    entities:checkpointColumn(saved.entities.length,i=>encodeRef(saved.entities.at(i),dictionary)),
     fallbackIds:saved.fallbackIds.map(([index,id])=>[index,encodeRef(id,dictionary)])};
 }
 

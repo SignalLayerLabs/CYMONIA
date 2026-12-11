@@ -101,6 +101,15 @@ test('shared index seals cover the exact wire bytes and ordinary exports keep co
   assert.equal(exported.citizens[0].knowledge.at(-1).provenance[0].eventId,'private:0:19');
 });
 
+test('checkpoint encoding does not copy an entire known entity index before streaming',async t=>{
+  const {instance}=await fixture(t,{count:700,citizens:1});
+  const citizen=instance.world.citizens[0],expected=[...citizen.knownEntityIds];
+  Object.defineProperty(citizen.knownEntityIds,'map',{value(){throw new Error('eager copy of known entities');}});
+  const encoded=await packed(instance.world);
+  const restored=await decodeWorldSnapshot(encoded.parts);
+  assert.deepEqual(restored.citizens[0].knownEntityIds,expected);
+});
+
 test('canonical checkpoints write a shared physical page and bin only once',async t=>{
   const storage=sqliteStorage();t.after(()=>storage.db.close());
   const {instance}=await wake(storage),[a,b]=instance.world.citizens;
