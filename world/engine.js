@@ -258,5 +258,75 @@ function publicCitizenBoundedViews(citizen){
   };
 }
 
-export function publicWorld(world,nowMs=Date.now()){const at=world.clock.worldMinute,dialogue=publicDialogue(world),programmableAge=publicProgrammableAge(world);return {version:world.version,worldId:world.worldId,clock:{...world.clock},environment:world.environment,citizens:world.citizens.map(c=>{const action=activeAction(world,c),pos=action?positionAt(c,action,at):c.position,procedures=procedureSummary(world,c);return {id:c.id,kind:c.kind,selfName:c.selfName,observerDisplayName:c.kind==='HUMAN_LINKED'?c.observerDisplayName:null,alive:c.alive,birthWorldMinute:c.birthWorldMinute,deathWorldMinute:c.deathWorldMinute,position:pos,body:{hydration:c.body.hydration,calories:c.body.calories,sleepPressure:c.body.sleepPressure,health:c.body.health,ageMinutes:c.body.ageMinutes,temperatureC:c.body.temperatureC,exposure:c.body.exposure||null,reproductiveRole:c.body.reproductiveRole||null,pregnancy:c.body.pregnancy?{dueWorldMinute:c.body.pregnancy.dueWorldMinute}:null,diseases:c.body.diseases.length,injuries:c.body.injuries.length},psychology:c.psychology,skills:c.skills||{},reputation:reputationSummary(c),...publicCitizenBoundedViews(c),programs:programSummary(c),procedures,procedureCount:procedures.filter(p=>p.active).length,parentIds:c.parentIds||[],caregiverIds:c.caregiverIds||[],activeGoal:c.activeGoal,currentAction:action?{...physicalActionView(world,c,action,at),id:action.id,type:action.type,purpose:action.purpose,startedWorldMinute:action.startedWorldMinute,endsWorldMinute:action.endsWorldMinute,fromPosition:action.fromPosition,targetPosition:action.targetPosition,targetId:action.targetId,path:action.path||null,physics:action.physics||null}:null};}),objects:world.objects.filter(o=>o.quantity>0).map(o=>({id:o.id,kind:o.kind,material:o.material||null,quantity:o.quantity,massPerUnitKg:o.massPerUnitKg,holderId:o.holderId,position:o.position,condition:o.condition,properties:o.properties||null,temperatureC:o.temperatureC??null,burning:Boolean(o.burning),geometry:o.geometry||null,lastPhysicalEventId:o.lastPhysicalEventId||null,...(o.workshop?{workshop:{...o.workshop}}:{}),provenance:o.provenance})),resourceDeposits:world.resourceDeposits.map(d=>({id:d.id,type:d.type,quantity:d.quantity,position:d.position})),buildings:world.buildings.map(b=>({...b,occupants:world.citizens.filter(c=>c.alive&&Math.hypot(c.position.x-b.position.x,c.position.y-b.position.y)<=1.8).map(c=>c.id),use:structureUseSummary(world,b.id,at)})),organizations:world.organizations,claims:world.claims,grievances:publicGrievances(world,at),projects:world.projects.map(p=>({...p,phase:constructionPhase(p)})),livingWorld:publicLivingWorld(world,at),history:classifyHistory(world).entries.slice(0,200),...(dialogue?{dialogue}:{}),...(programmableAge?{programmableAge}:{}),recentLedger:world.ledger.slice(-80).filter(e=>['PHYSICAL_IMPACT','STRUCTURE_DAMAGED','STRUCTURE_FRACTURED','ENTITY_DAMAGED','ENTITY_DESTROYED','RESOURCE_PATCH_DAMAGED','REPAIR_COMPLETED','GRIEVANCE_CREATED','PROGRAM_CREATED','PROGRAM_TRIGGERED','DEVICE_INVENTED','DEVICE_REPROGRAMMED','DEVICE_PROGRAM_FAILED','PHYSICAL_OPERATIONS_EXECUTED','PROCEDURE_DISCOVERED','PROCEDURE_MODIFIED','PROCEDURE_TRANSMITTED','PROCEDURE_LOST'].includes(e.type)).map(e=>({id:e.id,type:e.type,worldMinute:e.worldMinute,actorId:e.actorId,payload:publicEventPayload(e),causes:e.causes})),physicalReceipts:(world.physicalReceipts||[]).slice(-32).map(publicPhysicalReceipt),ledgerHead:world.ledgerHead};}
+function publicCitizen(world,c,at){
+  const action=activeAction(world,c),procedures=procedureSummary(world,c);
+  return {
+    id:c.id,kind:c.kind,selfName:c.selfName,observerDisplayName:c.kind==='HUMAN_LINKED'?c.observerDisplayName:null,
+    alive:c.alive,birthWorldMinute:c.birthWorldMinute,deathWorldMinute:c.deathWorldMinute,
+    position:action?positionAt(c,action,at):c.position,
+    body:{
+      hydration:c.body.hydration,calories:c.body.calories,sleepPressure:c.body.sleepPressure,health:c.body.health,
+      ageMinutes:c.body.ageMinutes,temperatureC:c.body.temperatureC,exposure:c.body.exposure||null,
+      reproductiveRole:c.body.reproductiveRole||null,
+      pregnancy:c.body.pregnancy?{dueWorldMinute:c.body.pregnancy.dueWorldMinute}:null,
+      diseases:c.body.diseases.length,injuries:c.body.injuries.length,
+    },
+    psychology:c.psychology,skills:c.skills||{},reputation:reputationSummary(c),...publicCitizenBoundedViews(c),
+    programs:programSummary(c),procedures,procedureCount:procedures.filter(p=>p.active).length,
+    parentIds:c.parentIds||[],caregiverIds:c.caregiverIds||[],activeGoal:c.activeGoal,
+    currentAction:action?{
+      ...physicalActionView(world,c,action,at),
+      id:action.id,type:action.type,purpose:action.purpose,startedWorldMinute:action.startedWorldMinute,
+      endsWorldMinute:action.endsWorldMinute,fromPosition:action.fromPosition,targetPosition:action.targetPosition,
+      targetId:action.targetId,path:action.path||null,physics:action.physics||null,
+    }:null,
+  };
+}
+
+function publicObject(o){
+  if(!(o.quantity>0))return undefined;
+  return {
+    id:o.id,kind:o.kind,material:o.material||null,quantity:o.quantity,massPerUnitKg:o.massPerUnitKg,
+    holderId:o.holderId,position:o.position,condition:o.condition,properties:o.properties||null,
+    temperatureC:o.temperatureC??null,burning:Boolean(o.burning),geometry:o.geometry||null,
+    lastPhysicalEventId:o.lastPhysicalEventId||null,...(o.workshop?{workshop:{...o.workshop}}:{}),provenance:o.provenance,
+  };
+}
+
+function* publicRecords(items,project){
+  for(const item of items){
+    const record=project(item);
+    if(record!==undefined)yield record;
+  }
+}
+
+export function publicWorld(world,nowMs=Date.now(),{collect=Array.from}={}){
+  const at=world.clock.worldMinute;
+  const dialogue=publicDialogue(world),programmableAge=publicProgrammableAge(world);
+  return {
+    version:world.version,
+    worldId:world.worldId,
+    clock:{...world.clock},
+    environment:world.environment,
+    citizens:collect(publicRecords(world.citizens,c=>publicCitizen(world,c,at))),
+    objects:collect(publicRecords(world.objects,publicObject)),
+    resourceDeposits:world.resourceDeposits.map(d=>({id:d.id,type:d.type,quantity:d.quantity,position:d.position})),
+    buildings:collect(publicRecords(world.buildings,b=>({
+      ...b,
+      occupants:world.citizens.filter(c=>c.alive&&Math.hypot(c.position.x-b.position.x,c.position.y-b.position.y)<=1.8).map(c=>c.id),
+      use:structureUseSummary(world,b.id,at),
+    }))),
+    organizations:world.organizations,
+    claims:world.claims,
+    grievances:publicGrievances(world,at),
+    projects:world.projects.map(p=>({...p,phase:constructionPhase(p)})),
+    livingWorld:publicLivingWorld(world,at),
+    history:classifyHistory(world).entries.slice(0,200),
+    ...(dialogue?{dialogue}:{}),
+    ...(programmableAge?{programmableAge}:{}),
+    recentLedger:world.ledger.slice(-80).filter(e=>['PHYSICAL_IMPACT','STRUCTURE_DAMAGED','STRUCTURE_FRACTURED','ENTITY_DAMAGED','ENTITY_DESTROYED','RESOURCE_PATCH_DAMAGED','REPAIR_COMPLETED','GRIEVANCE_CREATED','PROGRAM_CREATED','PROGRAM_TRIGGERED','DEVICE_INVENTED','DEVICE_REPROGRAMMED','DEVICE_PROGRAM_FAILED','PHYSICAL_OPERATIONS_EXECUTED','PROCEDURE_DISCOVERED','PROCEDURE_MODIFIED','PROCEDURE_TRANSMITTED','PROCEDURE_LOST'].includes(e.type)).map(e=>({id:e.id,type:e.type,worldMinute:e.worldMinute,actorId:e.actorId,payload:publicEventPayload(e),causes:e.causes})),
+    physicalReceipts:(world.physicalReceipts||[]).slice(-32).map(publicPhysicalReceipt),
+    ledgerHead:world.ledgerHead,
+  };
+}
 export function getHistory(world){return classifyHistory(world);}export function getWhy(world,eventId){return whyEvent(world,eventId);}export function markCitizenDead(world,citizenId,cause,at=world.clock.worldMinute){const c=world.citizens.find(x=>x.id===citizenId);if(!c)throw new Error('citizen_not_found');return killCitizen(world,c,cause,at);}

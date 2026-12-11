@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {createSovereignGenesis,publicWorld} from '../world/index.js';
 import * as persistence from '../worker/src/persistence.js';
 import {
   FREE_TIER_ROW_WRITE_BUDGET,
@@ -113,6 +114,26 @@ test('public snapshot responses stream the same Unicode JSON envelope without ma
   t.mock.method(Response.prototype,'text',()=>{throw new Error('whole response text allocated');});
   const response=new Response(persistence.snapshotJsonStream(encoded,{prefix:'{"ok":true,"world":',suffix:'}'}));
   assert.deepEqual(await response.json(),{ok:true,world});
+});
+
+test('the public checkpoint streams entity projections with the same JSON as the Observer view',async()=>{
+  const world=createSovereignGenesis({nowMs:0});
+  world.objects.push({...world.objects[0],id:'depleted',quantity:0});
+  const expected=JSON.stringify({ok:true,world:publicWorld(world)});
+  const projected=[];
+  const view=publicWorld(world,undefined,{collect(records){
+    return persistence.streamSnapshotArray(function*(){
+      for(const record of records){projected.push(record.id);yield record;}
+    }());
+  }});
+  assert.equal(projected.length,0);
+  const {parts}=await persistence.encodeWorldSnapshotParts(view,{
+    jsonPrefix:'{"ok":true,"world":',jsonSuffix:'}',
+  });
+  assert.equal(await decodeSnapshot(parts.join('')),expected);
+  assert.ok(projected.includes(world.citizens[0].id));
+  assert.ok(projected.includes(world.objects[0].id));
+  assert.ok(!projected.includes('depleted'));
 });
 
 test('public snapshot streaming propagates corrupt gzip errors and permits reader cancellation',async()=>{
