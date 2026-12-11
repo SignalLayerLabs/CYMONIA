@@ -268,22 +268,24 @@ try {
   // Guests can discover existing GitHub citizens without creating one or
   // treating dead citizens as missing. Names remain text, not account HTML.
   await page.route('**/api/v2/avatar',route=>route.fulfill({status:401,contentType:'application/json',body:'{"ok":false}'}));
+  const recoveredId='repair:fixture:001';
   liveWorld.citizens.push(
     {...structuredClone(liveWorld.citizens[0]),id:'human:living',kind:'HUMAN_LINKED',observerDisplayName:'GitHub <member>',position:{x:70,y:70},currentAction:null},
-    {...structuredClone(liveWorld.citizens[0]),id:'human:dead',kind:'HUMAN_LINKED',observerDisplayName:'Past member',alive:false,deathWorldMinute:30,currentAction:null}
+    {...structuredClone(liveWorld.citizens[0]),id:'human:dead',kind:'HUMAN_LINKED',observerDisplayName:'Past member',alive:false,deathWorldMinute:30,currentAction:null},
+    {...structuredClone(liveWorld.citizens[0]),id:recoveredId,kind:'SYSTEM_RECOVERY',selfName:'Legacy Name',currentAction:null}
   );
   liveWorld.resourceDeposits.push({id:'water-dialogue',type:'water',quantity:2,position:{x:12,y:12}});
   liveWorld.clock.worldMinute++;
   liveWorld.dialogue={
     entries:[
-      {eventId:'dialogue:signal',worldMinute:20,senderId:'human:living',receiverId:'genesis:001',kind:'signal',signal:'danger'},
-      {eventId:'dialogue:word',worldMinute:19,senderId:'genesis:001',receiverId:'human:living',kind:'speech',
+      {eventId:'dialogue:signal',worldMinute:20,senderId:'human:living',receiverId:recoveredId,kind:'signal',signal:'danger'},
+      {eventId:'dialogue:word',worldMinute:19,senderId:'genesis:001',receiverId:recoveredId,kind:'speech',
         words:['nuto'],senderConcepts:['concept:water'],receiverConcepts:[null]},
     ],
     referents:{'concept:water':'water-dialogue'}
   };
   await page.reload({waitUntil:'domcontentloaded'});
-  await page.waitForFunction(()=>document.querySelector('#populationValue')?.textContent==='2');
+  await page.waitForFunction(()=>document.querySelector('#populationValue')?.textContent==='3');
   assert.equal(await page.locator('#githubCitizenCount').innerText(),'1 CITIZEN');
   await page.locator('#agentOpen').click();
   assert.ok(await page.locator('#avatarGuest').isVisible());
@@ -300,12 +302,17 @@ try {
   assert.equal(JSON.parse(await page.evaluate(()=>window.render_game_to_text())).selectedId,'human:dead');
   await page.locator('#closeInspector').click();
 
+  await page.locator('#worldCanvas').evaluate((canvas,id)=>canvas.dispatchEvent(new CustomEvent('worldselect',{detail:{id}})),recoveredId);
+  assert.equal(await page.locator('#inspectorBody h2').innerText(),'02');
+  assert.equal(JSON.parse(await page.evaluate(()=>window.render_game_to_text())).selectedId,recoveredId);
+  await page.locator('#closeInspector').click();
+
   await page.locator('#dialogueOpen').click();
   assert.equal(await page.locator('#historyCategory').inputValue(),'dialogue');
   const dialogue=page.locator('#historyTimeline .dialogue-entry');
   assert.equal(await dialogue.count(),2);
-  assert.match(await dialogue.first().innerText(),/GitHub <member> → Citizen 001[\s\S]*Warns of danger/);
-  assert.match(await dialogue.last().innerText(),/“nuto”[\s\S]*Water source[\s\S]*Listener did not recognize the words/);
+  assert.match(await dialogue.first().innerText(),/GitHub <member> → 02[\s\S]*Warns of danger/);
+  assert.match(await dialogue.last().innerText(),/01 → 02[\s\S]*“nuto”[\s\S]*Water source[\s\S]*Listener did not recognize the words/);
   assert.equal(await page.locator('#historyTimeline member').count(),0);
   await page.locator('#historySearch').fill('water source');
   assert.equal(await dialogue.count(),1);
@@ -341,6 +348,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('.truth-badge')?.dataset.mode==='REPLAY');
   assert.equal(await dialogue.count(),2);
   assert.match(await page.locator('#historyTimeline [role="status"]').innerText(),/Last confirmed conversations/);
+  assert.match(await dialogue.first().innerText(),/GitHub <member> → 02/);
 
   assert.deepEqual(
     errors,

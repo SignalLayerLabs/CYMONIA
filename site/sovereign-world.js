@@ -5,15 +5,22 @@ import {ACTION_TYPES_VISUAL,EVENT_ACTION_VISUAL,actionImageHTML} from './action-
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ICON=Object.fromEntries(ACTION_TYPES_VISUAL.map(type=>[type,'']));
-const state={world:null,selected:null,renderer:null,myAvatar:null,keys:new Set(),lastFrame:performance.now(),lastHud:0,connection:null,mode:CONNECTION.CONNECTING};
+const state={world:null,citizenLabels:new Map(),selected:null,renderer:null,myAvatar:null,keys:new Set(),lastFrame:performance.now(),lastHud:0,connection:null,mode:CONNECTION.CONNECTING};
 async function getJSON(url,opts={}){const r=await fetch(url,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(20000),...opts});if(!r.ok)throw new Error(`${r.status}`);return r.json();}
 function dateLabel(min){const m=Math.max(0,Math.floor(min)),year=Math.floor(m/525600)+1,rem=m%525600,day=Math.floor(rem/1440)+1,hour=Math.floor((rem%1440)/60),minute=rem%60;return `YEAR ${year} · DAY ${day} · ${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;}
 function climateState(w){const minute=worldMinute(w),dayPhase=Number(w.environment?.dayPhase??((minute%1440)/1440)),seasonPhase=Number(w.environment?.seasonPhase??((minute%525600)/525600)),temperature=Number(w.environment?.temperatureC??18),rain=Number(w.environment?.precipitation??0),seasons=['DEEPWINTER','THAW','HIGHSUN','HARVEST'],season=seasons[Math.floor((((seasonPhase+.125)%1)+1)%1*4)%4];return{dayPhase,season,temperature,rain,night:dayPhase<.21||dayPhase>.79};}
-function citizenName(c){return c.selfName||c.observerDisplayName||c.id.replace('genesis:','Citizen ');}
+function indexCitizenLabels(citizens){
+  let number=0;
+  // The canonical roster appends new citizens and retains those who have died.
+  return new Map(citizens.map(citizen=>[citizen.id,citizen.kind==='HUMAN_LINKED'
+    ?citizen.selfName||citizen.observerDisplayName||citizen.id
+    :String(++number).padStart(2,'0')]));
+}
+function citizenLabel(id){return state.citizenLabels.get(id)||id;}
 function goalLabel(g){if(!g)return 'No long-term goal exposed';if(typeof g==='string')return g;const actions=Array.isArray(g.actionTypes)?g.actionTypes:[],concepts=Array.isArray(g.concepts)?g.concepts:[];return [actions.length?actions.join(' → '):'',concepts.length?`concepts ${concepts.join(', ')}`:''].filter(Boolean).join(' · ')||'Self-directed';}
 function modeLabel(mode){return({[CONNECTION.LIVE]:'LIVE · CANONICAL WORLD',[CONNECTION.DEGRADED]:'DEGRADED · LAST CANONICAL STATE',[CONNECTION.REPLAY]:'OFFLINE · GENESIS REPLAY',[CONNECTION.RECONNECTING]:'RECONNECTING TO CANONICAL WORLD',[CONNECTION.CONNECTING]:'CONNECTING TO CANONICAL WORLD'})[mode]||mode;}
 function setConnectionMode(mode,detail){state.mode=mode;const badge=document.querySelector('.truth-badge');if(badge)badge.dataset.mode=mode;$('truthText').textContent=modeLabel(mode);$('worldStatus').textContent=mode===CONNECTION.LIVE?'CANONICAL WORLD':mode;if(mode===CONNECTION.DEGRADED&&detail?.retryInMs)$('worldStatus').textContent=`RETRY ${Math.ceil(detail.retryInMs/1000)}s`;if(!$('societyHistory').hidden&&$('historyCategory').value==='dialogue')renderHistory();}
-function acceptWorld(world,meta={}){if(meta.canonical)rememberDialogue(world);state.world=world;state.renderer?.setState(world);state.renderer?.setOwnedCitizen?.(state.myAvatar?.citizenId||null);$('worldLoader')?.classList.add('ready');renderAll();}
+function acceptWorld(world,meta={}){state.citizenLabels=indexCitizenLabels(world.citizens);if(meta.canonical)rememberDialogue(world);state.world=world;state.renderer?.setState(world);state.renderer?.setOwnedCitizen?.(state.myAvatar?.citizenId||null);$('worldLoader')?.classList.add('ready');renderAll();}
 function renderTop(){
   const w=state.world;if(!w)return;
   const living=w.citizens.filter(c=>c.alive).length,embodied=w.citizens.length,human=w.citizens.filter(c=>c.kind==='HUMAN_LINKED').length,climate=climateState(w),visibility=state.renderer?.populationVisibility?.()||{visible:living,total:living};
@@ -43,7 +50,7 @@ function renderActivity(){
 
   const live=rows.map(c=>{
     const a=c.currentAction,span=Math.max(1,a.endsWorldMinute-a.startedWorldMinute),progress=clamp((now-a.startedWorldMinute)/span*100,0,100);
-    return `<button class="activity-row" data-citizen="${esc(c.id)}"><span class="action-visual-cell">${actionImageHTML(a.type)}</span><div><b>${esc(citizenName(c))}</b><small>${esc(a.type.toLowerCase())} · ${esc(a.purpose||'self-directed')}</small><i class="action-progress"><i class="action-progress-fill" style="width:${progress.toFixed(1)}%"></i></i></div></button>`;
+    return `<button class="activity-row" data-citizen="${esc(c.id)}"><span class="action-visual-cell">${actionImageHTML(a.type)}</span><div><b>${esc(citizenLabel(c.id))}</b><small>${esc(a.type.toLowerCase())} · ${esc(a.purpose||'self-directed')}</small><i class="action-progress"><i class="action-progress-fill" style="width:${progress.toFixed(1)}%"></i></i></div></button>`;
   }).join('');
 
   const history=significantHistory(w).slice(0,5);
@@ -52,7 +59,7 @@ function renderActivity(){
   $('activityList').innerHTML=(live+past)||'<div class="activity-row"><span>…</span><div><b>Quiet interval</b><small>No significant canonical event right now.</small></div></div>';
 }
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-function objectLabel(id){const o=state.world?.objects?.find(x=>x.id===id);return o?`${o.kind} × ${Number(o.quantity||1).toFixed(Number(o.quantity)%1?1:0)}`:id;}
+function objectLabel(id){const o=state.world?.objects?.find(x=>x.id===id);return o?`${o.kind} × ${Number(o.quantity||1).toFixed(Number(o.quantity)%1?1:0)}`:citizenLabel(id);}
 function relationRows(c){return Object.entries(c.relationships||{}).sort(([,a],[,b])=>Math.max(Math.abs(b.trust||0),Math.abs(b.affection||0),Math.abs(b.fear||0))-Math.max(Math.abs(a.trust||0),Math.abs(a.affection||0),Math.abs(a.fear||0))).slice(0,10);}
 function renderInspector(){const w=state.world;if(!w)return;const c=w.citizens.find(x=>x.id===state.selected),b=w.buildings?.find(x=>x.id===state.selected),p=w.projects?.find(x=>x.id===state.selected),d=w.resourceDeposits?.find(x=>x.id===state.selected);if(!c&&!b&&!p&&!d){$('inspector').hidden=true;return}$('inspector').hidden=false;if(b){
     const provenance=b.provenance||{};
@@ -83,11 +90,7 @@ function renderInspector(){const w=state.world;if(!w)return;const c=w.citizens.f
       ...(provenance.contributionMinutesByCitizenId||{})
     };
 
-    const personLabel=id=>{
-      if(!id)return 'Unknown';
-      const person=w.citizens.find(x=>x.id===id);
-      return person?citizenName(person):id.replace('genesis:','Citizen ');
-    };
+    const personLabel=id=>id?citizenLabel(id):'Unknown';
 
     const why=
       provenance.whySummary||
@@ -239,7 +242,7 @@ function renderInspector(){const w=state.world;if(!w)return;const c=w.citizens.f
   const workshop=devices.length?`<div class="inspector-section"><h3>Programmable devices</h3>${devices.map(({workshop:device})=>
     `<h4>${esc(device.name)}</h4><small>JavaScript · v${Number(device.revision||1)} · ${Number(device.runCount||0)} runs</small><pre class="device-code"><code>${esc(device.code)}</code></pre>`
   ).join('')}</div>`:'';
-  $('inspectorBody').innerHTML=`<span class="eyebrow">${esc(c.kind)} · ${c.alive?'ALIVE':'DEAD'}</span><h2>${esc(citizenName(c))}</h2><div class="inspector-grid"><div><b>${age}</b><small>years</small></div><div><b>${Math.round(c.body.health)}%</b><small>health</small></div><div><b>${Math.round(c.body.hydration)}%</b><small>water</small></div><div><b>${Math.round(c.body.calories)}%</b><small>energy</small></div></div><div class="inspector-section"><span class="eyebrow">CURRENT ACTION</span><h3>${esc(a?.type||'IDLE / THINKING')}</h3><p>${esc(a?.purpose||'No public physical action recorded.')}</p>${a?.physicalOperation?`<p><b>${esc(a.physicalOperation.primitive)}</b> · ${Number(a.physicalOperation.stepIndex)+1}/${a.physicalOperation.stepCount}</p><p>Target: ${esc(objectLabel(a.physicalOperation.targetId))}</p>`:a?.targetId?`<p>Target: ${esc(objectLabel(a.targetId))}</p>`:''}${a?.procedureId?`<p>Procedure: ${esc(a.procedureId)}</p>`:''}${a?`<button class="tag" data-why-action="${esc(a.id)}">WHY?</button>`:''}</div><div class="inspector-section"><h3>Current goal</h3><p>${esc(goalLabel(c.activeGoal))}</p></div><div class="inspector-section"><h3>Body / exposure</h3><span class="tag">sleep ${Math.round(c.body.sleepPressure||0)}%</span><span class="tag">temperature ${Number(c.body.temperatureC||36.6).toFixed(1)}°C</span><span class="tag">terrain ${esc(c.body.exposure?.terrain||'unknown')}</span><span class="tag">rain exposure ${Math.round((c.body.exposure?.rainExposure||0)*100)}%</span><span class="tag">injuries ${Number(c.body.injuries||0)}</span><span class="tag">diseases ${Number(c.body.diseases||0)}</span></div><div class="inspector-section"><h3>Mind / traits</h3>${psych.map(([name,v])=>`<span class="tag">${esc(name)} ${Math.round(v*100)}%</span>`).join('')||'<p>No public trait state.</p>'}</div><div class="inspector-section"><h3>Known concepts</h3>${conceptViews.length?conceptViews.slice(0,28).map(v=>`<span class="tag concept-tag" title="${esc(v.tooltip)}">${esc(v.label)}</span>`).join(''):`<p>${c.knowledge?.count!=null?`${c.knowledge.count} private concepts`:'No exposed concepts yet.'}</p>`}</div><div class="inspector-section"><h3>Personal procedures · ${Number(c.procedureCount||0)}</h3>${(c.procedures||[]).filter(p=>p.active).slice(-8).map(p=>`<p><button class="tag" data-event="${esc(p.evidenceEventId||p.createdEventId||p.id)}">${esc(p.id)}</button><small> ${Math.round(p.confidence*100)}% confidence · ${Number(p.successCount||0)} successes · ${Number(p.failureCount||0)} failures</small></p>`).join('')||'<p>No remembered physical procedures.</p>'}</div><div class="inspector-section"><h3>Language</h3>${Object.entries(c.language?.lexicon||{}).slice(0,18).map(([concept,token])=>{const v=conceptById.get(concept)||observerConceptView(w,c,{concept,confidence:null,provenance:[]});return `<span class="tag concept-word" title="${esc(v.tooltip)}">${esc(token)} ↔ ${esc(v.label)}</span>`;}).join('')||'<p>No stable coined lexicon yet.</p>'}</div><div class="inspector-section"><h3>Relationships</h3>${rels.map(([id,r])=>`<span class="tag">${esc(id.replace('genesis:','C'))} · trust ${Math.round((r.trust||0)*100)} · affection ${Math.round((r.affection||0)*100)} · fear ${Math.round((r.fear||0)*100)}</span>`).join('')||'<p>No significant public relationship data yet.</p>'}</div><div class="inspector-section"><h3>Possessions</h3>${poss.map(id=>`<span class="tag">${esc(objectLabel(id))}</span>`).join('')||'<p>No individually held objects.</p>'}</div>${workshop}`;}
+  $('inspectorBody').innerHTML=`<span class="eyebrow">${esc(c.kind)} · ${c.alive?'ALIVE':'DEAD'}</span><h2>${esc(citizenLabel(c.id))}</h2><div class="inspector-grid"><div><b>${age}</b><small>years</small></div><div><b>${Math.round(c.body.health)}%</b><small>health</small></div><div><b>${Math.round(c.body.hydration)}%</b><small>water</small></div><div><b>${Math.round(c.body.calories)}%</b><small>energy</small></div></div><div class="inspector-section"><span class="eyebrow">CURRENT ACTION</span><h3>${esc(a?.type||'IDLE / THINKING')}</h3><p>${esc(a?.purpose||'No public physical action recorded.')}</p>${a?.physicalOperation?`<p><b>${esc(a.physicalOperation.primitive)}</b> · ${Number(a.physicalOperation.stepIndex)+1}/${a.physicalOperation.stepCount}</p><p>Target: ${esc(objectLabel(a.physicalOperation.targetId))}</p>`:a?.targetId?`<p>Target: ${esc(objectLabel(a.targetId))}</p>`:''}${a?.procedureId?`<p>Procedure: ${esc(a.procedureId)}</p>`:''}${a?`<button class="tag" data-why-action="${esc(a.id)}">WHY?</button>`:''}</div><div class="inspector-section"><h3>Current goal</h3><p>${esc(goalLabel(c.activeGoal))}</p></div><div class="inspector-section"><h3>Body / exposure</h3><span class="tag">sleep ${Math.round(c.body.sleepPressure||0)}%</span><span class="tag">temperature ${Number(c.body.temperatureC||36.6).toFixed(1)}°C</span><span class="tag">terrain ${esc(c.body.exposure?.terrain||'unknown')}</span><span class="tag">rain exposure ${Math.round((c.body.exposure?.rainExposure||0)*100)}%</span><span class="tag">injuries ${Number(c.body.injuries||0)}</span><span class="tag">diseases ${Number(c.body.diseases||0)}</span></div><div class="inspector-section"><h3>Mind / traits</h3>${psych.map(([name,v])=>`<span class="tag">${esc(name)} ${Math.round(v*100)}%</span>`).join('')||'<p>No public trait state.</p>'}</div><div class="inspector-section"><h3>Known concepts</h3>${conceptViews.length?conceptViews.slice(0,28).map(v=>`<span class="tag concept-tag" title="${esc(v.tooltip)}">${esc(v.label)}</span>`).join(''):`<p>${c.knowledge?.count!=null?`${c.knowledge.count} private concepts`:'No exposed concepts yet.'}</p>`}</div><div class="inspector-section"><h3>Personal procedures · ${Number(c.procedureCount||0)}</h3>${(c.procedures||[]).filter(p=>p.active).slice(-8).map(p=>`<p><button class="tag" data-event="${esc(p.evidenceEventId||p.createdEventId||p.id)}">${esc(p.id)}</button><small> ${Math.round(p.confidence*100)}% confidence · ${Number(p.successCount||0)} successes · ${Number(p.failureCount||0)} failures</small></p>`).join('')||'<p>No remembered physical procedures.</p>'}</div><div class="inspector-section"><h3>Language</h3>${Object.entries(c.language?.lexicon||{}).slice(0,18).map(([concept,token])=>{const v=conceptById.get(concept)||observerConceptView(w,c,{concept,confidence:null,provenance:[]});return `<span class="tag concept-word" title="${esc(v.tooltip)}">${esc(token)} ↔ ${esc(v.label)}</span>`;}).join('')||'<p>No stable coined lexicon yet.</p>'}</div><div class="inspector-section"><h3>Relationships</h3>${rels.map(([id,r])=>`<span class="tag">${esc(citizenLabel(id))} · trust ${Math.round((r.trust||0)*100)} · affection ${Math.round((r.affection||0)*100)} · fear ${Math.round((r.fear||0)*100)}</span>`).join('')||'<p>No significant public relationship data yet.</p>'}</div><div class="inspector-section"><h3>Possessions</h3>${poss.map(id=>`<span class="tag">${esc(objectLabel(id))}</span>`).join('')||'<p>No individually held objects.</p>'}</div>${workshop}`;}
 const DIALOGUE_SIGNALS={
   attention:'Calls for attention',danger:'Warns of danger',need:'Signals a need',
   point:'Points something out',accept:'Signals acceptance',reject:'Signals rejection',
@@ -265,15 +268,14 @@ function readDialogueCache(){
 
 function rememberDialogue(world){
   const minute=world.clock.worldMinute;
-  if(dialogueSnapshot?.worldId===world.worldId&&dialogueSnapshot.minute===minute)return;
-  dialogueSnapshot={worldId:world.worldId,minute,rows:dialogueRows(world)};
+  if(dialogueSnapshot?.numbered&&dialogueSnapshot.worldId===world.worldId&&dialogueSnapshot.minute===minute)return;
+  dialogueSnapshot={worldId:world.worldId,minute,numbered:true,rows:dialogueRows(world)};
   try{localStorage.setItem(DIALOGUE_CACHE_KEY,JSON.stringify(dialogueSnapshot));}catch{}
 }
 
 function dialogueRows(world){
   const entries=world.dialogue?.entries?.slice(0,DIALOGUE_CACHE_LIMIT)||[],referents=world.dialogue?.referents||{};
   const citizens=new Map((world?.citizens||[]).map(citizen=>[citizen.id,citizen]));
-  const names=id=>citizens.has(id)?citizenName(citizens.get(id)):id;
   const topicLabels=new Map();
   function topics(ids,citizenId){
     const citizen=citizens.get(citizenId),knowledge=Array.isArray(citizen?.knowledge)?citizen.knowledge:citizen?.knowledge?.items||[];
@@ -290,7 +292,7 @@ function dialogueRows(world){
     }).filter(Boolean))].join(' · ');
   }
   return entries.map(entry=>{
-    const sender=names(entry.senderId),receiver=names(entry.receiverId);
+    const sender=citizenLabel(entry.senderId),receiver=citizenLabel(entry.receiverId);
     const speakers=`${sender} → ${receiver}`;
     const about=topics(entry.senderConcepts,entry.senderId);
     let interpreted='',line;
@@ -311,7 +313,15 @@ function dialogueRows(world){
 }
 
 function renderDialogue(query){
-  const timeline=$('historyTimeline'),entries=dialogueSnapshot?.rows||[];
+  const timeline=$('historyTimeline');
+  let entries=dialogueSnapshot?.rows||[];
+  if(entries.length&&!dialogueSnapshot.numbered){
+    const cachedLabel=(id,oldName)=>state.citizenLabels.get(id)||(id?.startsWith('human:')?(oldName||id):'Citizen');
+    entries=entries.map(row=>{
+      const [oldSender,oldReceiver]=row.speakers.split(' → ');
+      return {...row,speakers:`${cachedLabel(row.senderId,oldSender)} → ${cachedLabel(row.receiverId,oldReceiver)}`};
+    });
+  }
   if(!entries.length){
     const waiting=state.mode===CONNECTION.CONNECTING||state.mode===CONNECTION.RECONNECTING;
     const message=waiting?'Loading the world’s conversations…':state.mode===CONNECTION.LIVE?
@@ -331,8 +341,8 @@ function renderDialogue(query){
   ).join(''):'<p>No conversations match this search.</p>');
 }
 
-function renderHistory(){const history=state.world?.history||[],q=$('historySearch').value.trim().toLowerCase(),cat=$('historyCategory').value;if(cat==='dialogue'){renderDialogue(q);return;}const rows=history.filter(e=>(cat==='all'||e.category===cat)&&(!q||JSON.stringify(e).toLowerCase().includes(q))).sort((a,b)=>b.worldMinute-a.worldMinute);$('historyTimeline').innerHTML=rows.length?rows.map(e=>`<article class="history-entry" data-event="${esc(e.eventId)}"><span class="history-date">${esc(e.date?.label||dateLabel(e.worldMinute))}</span><i class="history-node"></i><div><b>${esc(e.label)}</b><small>${esc(e.era||'Emergent history')} · ${esc(e.category)} · ${esc(e.actorId||'world')}</small></div></article>`).join(''):'<p>No canonical history matches this filter.</p>';}
-async function showWhy(id){const p=$('whyPanel');p.hidden=false;p.innerHTML='<span class="eyebrow">WHY?</span><p>Tracing canonical causes…</p>';try{if(String(id).startsWith('observer:')){const e=(state.world.history||[]).find(x=>x.eventId===id);p.innerHTML=`<span class="eyebrow">OBSERVER CLASSIFICATION</span><h3>${esc(e?.label||'Derived historical label')}</h3><p>${esc(e?.era||'')} ${e?.confidence!=null?`· confidence ${Math.round(e.confidence*100)}%`:''}</p><p>This label is descriptive. It never mutates world state.</p>${e?.payload?`<pre>${esc(JSON.stringify(e.payload,null,2))}</pre>`:''}<small>${(e?.causes||[]).length} canonical cause(s)</small>`;return}const d=await getJSON(`/api/v2/why/${encodeURIComponent(id)}`);p.innerHTML=`<span class="eyebrow">CANONICAL CAUSAL TRACE</span><h3>${esc(d.why.event.type)}</h3><p>World minute ${d.why.event.worldMinute} · actor ${esc(d.why.event.actorId)}</p><pre>${esc(JSON.stringify(d.why.event.payload,null,2))}</pre><small>${d.why.causes?.length||0} direct causal parent(s)</small>`;}catch(e){p.innerHTML=`<span class="eyebrow">WHY?</span><p>Trace unavailable: ${esc(e.message)}</p>`;}}
+function renderHistory(){const history=state.world?.history||[],q=$('historySearch').value.trim().toLowerCase(),cat=$('historyCategory').value;if(cat==='dialogue'){renderDialogue(q);return;}const rows=history.filter(e=>(cat==='all'||e.category===cat)&&(!q||JSON.stringify(e).toLowerCase().includes(q)||String(citizenLabel(e.actorId)||'').toLowerCase().includes(q))).sort((a,b)=>b.worldMinute-a.worldMinute);$('historyTimeline').innerHTML=rows.length?rows.map(e=>`<article class="history-entry" data-event="${esc(e.eventId)}"><span class="history-date">${esc(e.date?.label||dateLabel(e.worldMinute))}</span><i class="history-node"></i><div><b>${esc(e.label)}</b><small>${esc(e.era||'Emergent history')} · ${esc(e.category)} · ${esc(citizenLabel(e.actorId)||'world')}</small></div></article>`).join(''):'<p>No canonical history matches this filter.</p>';}
+async function showWhy(id){const p=$('whyPanel');p.hidden=false;p.innerHTML='<span class="eyebrow">WHY?</span><p>Tracing canonical causes…</p>';try{if(String(id).startsWith('observer:')){const e=(state.world.history||[]).find(x=>x.eventId===id);p.innerHTML=`<span class="eyebrow">OBSERVER CLASSIFICATION</span><h3>${esc(e?.label||'Derived historical label')}</h3><p>${esc(e?.era||'')} ${e?.confidence!=null?`· confidence ${Math.round(e.confidence*100)}%`:''}</p><p>This label is descriptive. It never mutates world state.</p>${e?.payload?`<pre>${esc(JSON.stringify(e.payload,null,2))}</pre>`:''}<small>${(e?.causes||[]).length} canonical cause(s)</small>`;return}const d=await getJSON(`/api/v2/why/${encodeURIComponent(id)}`);p.innerHTML=`<span class="eyebrow">CANONICAL CAUSAL TRACE</span><h3>${esc(d.why.event.type)}</h3><p>World minute ${d.why.event.worldMinute} · actor ${esc(citizenLabel(d.why.event.actorId))}</p><pre>${esc(JSON.stringify(d.why.event.payload,null,2))}</pre><small>${d.why.causes?.length||0} direct causal parent(s)</small>`;}catch(e){p.innerHTML=`<span class="eyebrow">WHY?</span><p>Trace unavailable: ${esc(e.message)}</p>`;}}
 function worldDuration(minutes){
   const m=Math.max(0,Math.floor(Number(minutes)||0)),days=Math.floor(m/1440),hours=Math.floor((m%1440)/60);
   return `${days}d ${hours}h`;
@@ -366,7 +376,7 @@ function renderMyAvatar(){
   if(!c){$('avatarIdentityName').textContent=actor.displayName||actor.githubLogin||'Linked Citizen';$('avatarIdentityStatus').textContent='Synchronizing canonical Citizen…';return;}
   const img=$('avatarIdentityImage');
   if(actor.avatarUrl){img.src=actor.avatarUrl;img.hidden=false;}else img.hidden=true;
-  $('avatarIdentityName').textContent=citizenName(c)||actor.displayName||actor.githubLogin||'My Citizen';
+  $('avatarIdentityName').textContent=citizenLabel(c.id)||actor.displayName||actor.githubLogin||'My Citizen';
   $('avatarIdentityStatus').textContent=`${c.kind} · ${c.alive?'ALIVE':'DEAD'} · embodied ${worldDuration(worldMinute(state.world)-Number(c.birthWorldMinute||0))} ago`;
   const knowledgeCount=Array.isArray(c.knowledge)?c.knowledge.length:Number(c.knowledge?.count||0);
   const vocabularyCount=Object.keys(c.language?.lexicon||{}).length;
@@ -385,7 +395,7 @@ function renderGitHubCitizens(){
   const living=citizens.filter(c=>c.alive).length;
   $('githubCitizenCount').textContent=`${living} ${living===1?'CITIZEN':'CITIZENS'}`;
   $('githubCitizenSummary').textContent=`${living} living · ${citizens.length} embodied · blue citizens on the map`;
-  list.innerHTML=citizens.length?citizens.map(c=>`<button class="github-citizen-row" data-github-citizen="${esc(c.id)}"><span class="github-citizen-marker" data-alive="${Boolean(c.alive)}" aria-hidden="true"></span><span><b>${esc(c.observerDisplayName||citizenName(c))}</b><small>${c.alive?'Alive':'Dead'} · ${esc(c.currentAction?.type?.toLowerCase()||'no current action')}${c.selfName?` · ${esc(c.selfName)}`:''}</small></span><span>${c.alive?'Locate':'Inspect'}</span></button>`).join(''):'<p>No GitHub citizens have been embodied in this world yet.</p>';
+  list.innerHTML=citizens.length?citizens.map(c=>`<button class="github-citizen-row" data-github-citizen="${esc(c.id)}"><span class="github-citizen-marker" data-alive="${Boolean(c.alive)}" aria-hidden="true"></span><span><b>${esc(c.observerDisplayName||citizenLabel(c.id))}</b><small>${c.alive?'Alive':'Dead'} · ${esc(c.currentAction?.type?.toLowerCase()||'no current action')}${c.selfName?` · ${esc(c.selfName)}`:''}</small></span><span>${c.alive?'Locate':'Inspect'}</span></button>`).join(''):'<p>No GitHub citizens have been embodied in this world yet.</p>';
 }
 function locateGitHubCitizen(id){
   const citizen=state.world?.citizens.find(c=>c.id===id&&c.kind==='HUMAN_LINKED');
