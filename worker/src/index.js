@@ -25,6 +25,7 @@ import {
   SAFE_ROW_WRITE_BUDGET,
   EMERGENCY_ROW_WRITE_BUDGET,
   encodeWorldSnapshotParts,
+  streamSnapshotArray,
   decodeWorldSnapshot,
   snapshotJsonStream,
   compressedSnapshotByteStream,
@@ -899,11 +900,11 @@ export class SovereignWorld {
 
   async refreshPublicSnapshot({clock=this.world.clock,ledgerHead=this.world.ledgerHead,capture=false}={}){
     const minute=Number(clock.worldMinute);
-    let publicState=publicWorld({
+    const publicState=publicWorld({
       ...this.world,
       clock:{...clock},
       ledgerHead,
-    });
+    },undefined,{collect:streamSnapshotArray});
     const committedHistory={entries:[...(publicState.history||[])]};
     const encoded=await encodeWorldSnapshotParts(publicState,{
       clock:publicState.clock,
@@ -913,9 +914,6 @@ export class SovereignWorld {
       jsonSuffix:'}',
       onProgress:()=>this.yieldRuntime(),
     });
-    // Drop the materialized projection before joining its much smaller,
-    // compressed representation.
-    publicState=null;
     const snapshot=joinSnapshot(encoded.parts);
     if(capture)return {format:'public-checkpoint-v1',worldId:this.world.worldId,worldMinute:minute,
       ledgerHead,encoded:snapshot,history:committedHistory};
@@ -1524,11 +1522,11 @@ export class SovereignWorld {
         }else{
           // Legacy checkpoints have no public sidecar. Only project their
           // committed graph, never an in-flight physical future.
-          await (this.mutationChain||Promise.resolve()).catch(()=>{});
-          if(this.world&&Number(this.world.clock?.worldMinute)===persistedMinute){
+          await this.mutateWorld(async()=>{
+            if(this.committedPublicSnapshot||Number(this.world.clock.worldMinute)!==Number(this.lastPersistedWorldMinute))return;
             try{await this.refreshPublicSnapshot({clock:{...this.world.clock},ledgerHead:this.world.ledgerHead});}
             catch(error){console.error('CYMONIA_PUBLIC_SNAPSHOT_LAZY_FAILED',String(error?.message||error).slice(0,300));}
-          }
+          });
         }
       }
 

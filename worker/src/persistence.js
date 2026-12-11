@@ -46,6 +46,12 @@ function recordByteStream(records){
 }
 function snapshotByteStream(serialized){return recordByteStream([String(serialized)][Symbol.iterator]());}
 
+class SnapshotArray {
+  constructor(records){this.records=records;}
+}
+
+export function streamSnapshotArray(records){return new SnapshotArray(records);}
+
 function isSmallJsonRecord(value){
   // Keep the native JSON fast path for ordinary evidence records. Reject
   // large collections before traversing them; nested private arrays still
@@ -56,7 +62,7 @@ function isSmallJsonRecord(value){
     if(++nodes>64)return false;
     if(typeof item==='string'){units+=item.length;if(units>8192)return false;}
     else if(item&&typeof item==='object'){
-      if(knowledgeStorage(item))return false;
+      if(item instanceof SnapshotArray||knowledgeStorage(item))return false;
       if(Array.isArray(item)&&item.length>32)return false;
       if(typeof item.toJSON==='function')return false;
       const keys=Object.keys(item);
@@ -69,6 +75,16 @@ function isSmallJsonRecord(value){
 }
 
 function* worldJsonRecords(value,ancestors=new Set(),key='',packedKnowledge=false,indexDictionary=null){
+  if(value instanceof SnapshotArray){
+    yield '[';
+    let index=0;
+    for(const record of value.records){
+      if(index)yield ',';
+      yield* worldJsonRecords(record,ancestors,String(index++),packedKnowledge,indexDictionary);
+    }
+    yield ']';
+    return;
+  }
   const archive=knowledgeStorage(value);
   if(archive&&packedKnowledge){
     const saved=archive.checkpointValue(indexDictionary?.archiveDirectory);
