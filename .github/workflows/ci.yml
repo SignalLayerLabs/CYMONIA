@@ -72,7 +72,9 @@ jobs:
       - name: Install Wrangler
         run: npm install --no-save wrangler@4
       - name: Deploy canonical Durable Object world
-        run: npx wrangler deploy --config wrangler.world.toml
+        run: |
+          node scripts/build_programmable_source.mjs
+          npx wrangler deploy --config wrangler.world.toml
 
   deploy-pages:
     name: Deploy Observer Pages

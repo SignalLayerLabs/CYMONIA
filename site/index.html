@@ -88,6 +88,7 @@
 
     <nav class="game-dock wood-panel" aria-label="Observer controls">
       <button id="historyOpen"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v17H5zM8 7h8M8 11h8M8 15h5"/></svg></span><b>Chronicle</b></button>
+      <button id="programmableOpen" aria-label="The Programmable Age"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-5 6 5 6m8-12 5 6-5 6m-2-15-4 18"/></svg></span><b>Code</b></button>
       <button id="dialogueOpen"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 9h8M8 12h5"/></svg></span><b>Dialogues</b></button>
       <button id="followSelected"><span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3"/></svg></span><b>Follow</b></button>
       <button id="centerWorld"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 10 10-10 10L2 12zM12 7v10M7 12h10"/></svg></span><b>Center</b></button>
@@ -102,6 +103,17 @@
       <header><div><span>OBSERVER ARCHIVE</span><h2>Chronicle of CYMONIA</h2><p>The history below is derived from canonical events. It cannot change the world.</p></div><button class="panel-close" id="historyClose" aria-label="Close history">×</button></header>
       <div class="history-toolbar"><input id="historySearch" type="search" placeholder="Search people, events, places…"><select id="historyCategory" aria-label="Chronicle category"><option value="all">All history</option><option value="dialogue">Conversations</option><option value="genesis">Genesis</option><option value="life">Life</option><option value="knowledge">Knowledge</option><option value="language">Language</option><option value="construction">Construction</option><option value="society">Society</option><option value="culture">Culture</option><option value="conflict">Conflict</option></select></div>
       <div id="historyTimeline" class="history-timeline"></div><aside id="whyPanel" class="why-panel" hidden></aside>
+    </section>
+
+    <section id="programmableAge" class="game-window parchment-panel age-window" hidden aria-labelledby="programmableTitle">
+      <header><h2 id="programmableTitle">The Programmable Age</h2><button class="panel-close" id="programmableClose" aria-label="Close The Programmable Age">×</button></header>
+      <div class="age-content">
+        <div id="programmableSummary"></div>
+        <section id="programmableSource" hidden aria-label="Citizen source code">
+          <h3 id="programmablePath"></h3>
+          <div id="programmableCode" role="status"></div>
+        </section>
+      </div>
     </section>
 
     <section id="agentWindow" class="game-window parchment-panel agent-window" hidden aria-label="GitHub Citizens">

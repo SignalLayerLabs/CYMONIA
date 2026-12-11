@@ -152,6 +152,13 @@ The landscape now changes through ordinary life instead of waiting for scripted 
 The result is physical continuity: paths, construction, resource pressure and habitation are consequences of what Citizens repeatedly do.
 
 
+### The Programmable Age
+
+Citizens can work with real JavaScript modules in a shared world filesystem.
+The Observer records source revisions, tests, and world-rule executions.
+The initial integration replaces the climate rule through an isolated runtime.
+See [The Programmable Age architecture](docs/architecture/programmable-age.md).
+
 ### Destruction, repair and self-programming
 
 CYMONIA is no longer one-way. Citizens can now damage or dismantle buildings, artifacts and natural resource patches; destruction conserves matter by creating physical debris and salvage instead of deleting it.

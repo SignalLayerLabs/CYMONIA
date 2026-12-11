@@ -10,3 +10,4 @@ __pycache__/
 .wrangler/
 node_modules/
 test-results/
+worker/src/kernel-source.generated.js

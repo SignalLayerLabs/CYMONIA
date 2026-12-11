@@ -1,3 +1,4 @@
+import {advanceEnvironment} from '../../world/environment.js';
 import {applySystemRepair,applyHumanSystemRepair} from '../../world/system-repair.js';
 import {
   createSovereignGenesis,
@@ -152,6 +153,10 @@ async function askAI(env,context){
   const usage=out?.usage??out?.result?.usage??out?.result?.response?.usage??null;
   return {strategy:sanitizeAIStrategy(parseJsonText(text)),usage};
 }
+const DEVELOPMENT_PROMPT=`You are a citizen of CYMONIA. Decide for yourself whether to investigate digital programming. Return JSON with action "pass" if you have no reason to work. Otherwise choose an original goal from your own interests and observations. Begin by reading a real source file with your goal. A world filesystem contains the actual JavaScript source under /source/world and documentation under /source/docs. The writable, shared project tree is /workspace. Return one JSON action per turn with an optional goal. Actions: {"action":"read","path":"/source/world/environment.js","start":1}; {"action":"edit","revision":0,"edits":[{"path":"/workspace/my-module.js","source":"JavaScript module source (null deletes a file)"}]}; {"action":"test"|"install","revision":0,"path":"/workspace/my-module.js"}; {"action":"tool","revision":0,"path":"/workspace/my-tool.js","input":{}}; {"action":"remove","revision":0}. JavaScript is genuine ECMAScript with ES module imports from world paths. An installed module exports step({environment,realm,frame,resources}) and returns {environment,realm}. The step function replaces the normal climate update, so the existing environment fields must stay compatible. Realm is arbitrary persistent application data. A tool exports develop({input,files}) and returns {edits:[{path,source}]}. Source files, previous diagnostics, observations and project goals are evidence. Read before editing, learn from actual feedback, and choose your own purpose. Code cannot contact the host or external services. Return JSON only.`;
+const DEVELOPMENT_INTERVAL=180;
+const DEVELOPMENT_COMPLETION_TOKENS=720;
+
 function serializeAIPrompt(context){return JSON.stringify([{role:'system',content:AI_SYSTEM_PROMPT},{role:'user',content:JSON.stringify(context)}]);}
 async function withTimeout(promise,timeoutMs,label='operation_timeout'){
   let timer;
@@ -201,6 +206,7 @@ export class SovereignWorld {
     this.durablePublicSnapshot=null;
     this.committedStats=null;
     this.committedHistory={entries:[]};
+    this.committedAgeFiles=null;
     this.committedCausalWorld={ledger:[],physicalReceipts:[],objects:[],procedures:[]};
     this.pendingRecoveryNeuronBudget=null;
     this.mutationChain=Promise.resolve();
@@ -268,6 +274,7 @@ export class SovereignWorld {
       // after snapshot decode and can reset a large Durable Object.
       this.committedStats=committedStats(this.world);
       this.committedCausalWorld=committedCausalReader(this.world);
+      this.captureProgrammableFiles();
       try{
         const status=await ctx.storage.get(HEARTBEAT_STATUS_KEY);
         if(status&&typeof status==='object')Object.assign(ensureRuntime(this.world),tickDiagnostics(status));
@@ -983,6 +990,7 @@ export class SovereignWorld {
     this.committedSnapshot=null;
     this.committedStats=committedStats(this.world,snapshotClock,ledgerHead);
     this.committedCausalWorld=committedCausalReader(this.world);
+    this.captureProgrammableFiles();
     this.lastPersistedGeneration=canonical.generation;
     this.lastSnapshotChunkCount=canonical.chunkCount;
     this.lastPersistedWorldMinute=worldMinute;
@@ -1039,6 +1047,7 @@ export class SovereignWorld {
         if(!this.pendingForceSeal){
           if(useAmbientWorkersAI)await this.processCognition(1);
           else if(hasHumanDirection())await this.processCognition(1,{reason:'human_direction'});
+          await this.processDevelopment();
         }
         await this.persist({forceSeal:Boolean(this.pendingForceSeal)});
         this.pendingCheckpoint=false;this.pendingForceSeal=false;
@@ -1047,9 +1056,15 @@ export class SovereignWorld {
         return;
       }
       this.registerCitizenEvidence();
+      const age=this.world.programmableAge;
+      const programmable=age?.installation&&!age.installation.fault?await this.programmableHost().catch(error=>{
+        console.error('CYMONIA_PROGRAMMABLE_HOST_UNAVAILABLE',String(error?.message||error).slice(0,200));
+        return null;
+      }):null;
+      const environmentStep=programmable?(world,from,to)=>programmable.stepEnvironment(world,from,to,advanceEnvironment):undefined;
       const advancementStartedAt=Date.now();
       console.log('CYMONIA_ADVANCE_BEGIN',JSON.stringify({worldMinute:this.world.clock.worldMinute}));
-      const progress=advanceWorldBounded(this.world,Date.now(),maxCatchup,maxOutage,{maxSegments:deferCheckpoint?Math.min(1,maxSegments):maxSegments,targetWorldMinute:this.pendingAdvanceTarget??Infinity});
+      const progress=advanceWorldBounded(this.world,Date.now(),maxCatchup,maxOutage,{maxSegments:deferCheckpoint?Math.min(1,maxSegments):maxSegments,targetWorldMinute:this.pendingAdvanceTarget??Infinity,environmentStep});
       // Discovery bursts must not retain an unbounded ledger until the next
       // checkpoint; preserve the same hot history window and hash-chain anchor.
       compactLedger(this.world,HOT_LEDGER_EVENTS);
@@ -1062,7 +1077,7 @@ export class SovereignWorld {
           await this.yieldRuntime();
           if(this.runtimeCpuWindowExpired())break;
           const step=advanceWorldBounded(this.world,this.world.clock.realEpochMs+target*REAL_MS_PER_WORLD_MINUTE,
-            maxCatchup,maxOutage,{maxSegments:1,targetWorldMinute:target});
+            maxCatchup,maxOutage,{maxSegments:1,targetWorldMinute:target,environmentStep});
           compactLedger(this.world,HOT_LEDGER_EVENTS);
           progress.trimmedMemories+=step.trimmedMemories;
         }
@@ -1087,6 +1102,7 @@ export class SovereignWorld {
       if(!deferCheckpoint&&!forceSeal){
         if(useAmbientWorkersAI)cognitionChanged=await this.processCognition(1);
         else if(hasHumanDirection())cognitionChanged=await this.processCognition(1,{reason:'human_direction'});
+        if(checkpointDue)cognitionChanged=(await this.processDevelopment())||cognitionChanged;
       }
       if(forceSeal||checkpointDue||cognitionChanged){
         if(deferCheckpoint){
@@ -1210,6 +1226,51 @@ export class SovereignWorld {
     }
     return !runtime.lastTickError;
   }
+  async programmableHost(){
+    const {openProgrammableHost}=await import('./programmable-host.js');
+    return openProgrammableHost();
+  }
+  captureProgrammableFiles(){
+    const age=this.world?.programmableAge;
+    this.committedAgeFiles=age?{files:age.files,sources:age.sources}:null;
+  }
+  async processDevelopment(){
+    if(this.env?.PROGRAMMABLE_AGE!=='true'||!this.env.AI?.run)return false;
+    const world=this.world,runtime=ensureRuntime(world),at=world.clock.worldMinute;
+    if(at-(runtime.lastDevelopmentWorldMinute??-Infinity)<DEVELOPMENT_INTERVAL)return false;
+    const citizens=world.citizens.filter(c=>c.alive);
+    if(!citizens.length)return false;
+    const cursor=runtime.developmentCursor||0;
+    const citizen=citizens[Math.floor(cursor/6)%citizens.length];
+    const budget=ensureNeuronBudget(world),model=this.env.BRAIN_MODEL||MODEL,config=resolveNeuronConfig(this.env,model);
+    if(neuronCapacity(budget,'normal',config.limits)<=0||Date.now()-Number(budget.lastFailureRealMs||0)<AI_RETRY_COOLDOWN_MS)return false;
+    const host=await this.programmableHost().catch(error=>{
+      runtime.lastDevelopmentWorldMinute=at;
+      console.error('CYMONIA_PROGRAMMABLE_HOST_UNAVAILABLE',String(error?.message||error).slice(0,200));
+      return null;
+    });
+    if(!host)return false;
+    const context=host.context(world,citizen);
+    const messages=[{role:'system',content:DEVELOPMENT_PROMPT},{role:'user',content:JSON.stringify(context)}];
+    const reserve=reserveNeurons(budget,estimateReservation(model,JSON.stringify(messages),DEVELOPMENT_COMPLETION_TOKENS,config.rates),'normal',config.limits);
+    if(!reserve.ok)return false;
+    runtime.lastDevelopmentWorldMinute=at;
+    runtime.developmentCursor=cursor+1;
+    try{
+      const answer=await withTimeout(this.env.AI.run(model,{messages,max_completion_tokens:DEVELOPMENT_COMPLETION_TOKENS,temperature:.55}),
+        AI_CALL_TIMEOUT_MS,'development_ai_timeout');
+      reconcileNeurons(budget,reserve.reservation,answer?.usage??answer?.result?.usage??null,model,config.rates);
+      const decision=parseJsonText(answer?.response??answer?.result?.response??answer?.result??answer);
+      if(decision?.action==='pass')runtime.developmentCursor=6*(Math.floor(cursor/6)+1);
+      return await host.turn(world,citizen,decision);
+    }catch(error){
+      if(!reserve.reservation.reconciled)reconcileNeurons(budget,reserve.reservation,null,model,config.rates);
+      budget.lastFailureRealMs=Date.now();
+      console.error('CYMONIA_DEVELOPMENT_DEFERRED',String(error?.message||error).slice(0,200));
+      return false;
+    }
+  }
+
   async processCognition(limit,{reason=null}={}){
     if(!this.env.AI?.run)return false;
     const budget=ensureNeuronBudget(this.world),model=this.env.BRAIN_MODEL||MODEL,config=resolveNeuronConfig(this.env,model);
@@ -1468,6 +1529,11 @@ export class SovereignWorld {
         error:'public_snapshot_unavailable',
         world_minute:this.committedStats?.clock?.worldMinute??null,
       },503);
+    }
+    if(request.method==='GET'&&path.startsWith('/age/source/')){
+      const hash=path.slice('/age/source/'.length),sources=this.committedAgeFiles?.sources;
+      if(!/^[a-f0-9]{64}$/.test(hash)||!sources||!Object.hasOwn(sources,hash))return json({ok:false,error:'source_not_found'},404);
+      return json({ok:true,hash,source:sources[hash]});
     }
     if(request.method==='GET'&&path==='/history')return json({ok:true,history:this.committedHistory||{entries:[]}});
     if(request.method==='GET'&&path.startsWith('/why/')){

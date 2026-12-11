@@ -100,6 +100,8 @@ export function classifyHistory(world){
     else if(e.type==='PROCEDURE_TRANSMITTED'||e.type==='PROCEDURE_LEARNED'){label='Physical procedure knowledge is transmitted';category='knowledge';}
     else if(e.type==='PROCEDURE_LOST'||e.type==='PROCEDURE_KNOWLEDGE_FORGOTTEN'){label='Physical procedure knowledge is lost';category='knowledge';}
     else if(e.type==='PROCEDURE_ATTEMPT_FAILED'){label='A procedure attempt contradicts expectations';category='knowledge';}
+    else if(e.type==='PROGRAMMING_DISCOVERED'){label='The Programmable Age begins';category='knowledge';}
+    else if(e.type==='WORLD_RULE_INSTALLED'){label='A Citizen installs a new law of the world';category='knowledge';}
     else if(e.type==='DEVICE_INVENTED'){label='A Citizen invents a programmable device';category='knowledge';}
     else if(e.type==='DEVICE_REPROGRAMMED'){label='A Citizen rewrites a programmable device';category='knowledge';}
     else if(e.type==='PROGRAM_CREATED'){label='A Citizen creates a persistent behavioral program';category='knowledge';}
@@ -111,6 +113,11 @@ export function classifyHistory(world){
     if(!entries.some(e=>e.eventId===repair.eventId))entries.push(baseEntry(world,{
       id:repair.eventId,worldMinute:repair.worldMinute,actorId:'system',payload:repair
     },repair.message,'system'));
+  }
+  const discovery=world.programmableAge?.discovered;
+  if(discovery&&!entries.some(entry=>entry.eventId===discovery.eventId)){
+    entries.push(baseEntry(world,{id:discovery.eventId,worldMinute:discovery.worldMinute,actorId:discovery.actorId,
+      payload:{sourceRevision:discovery.sourceRevision,language:'JavaScript'}},'The Programmable Age begins','knowledge'));
   }
   const recentViolence=(world.ledger||[]).filter(e=>e.type==='VIOLENCE').slice(-20);
   if(recentViolence.length>=2){

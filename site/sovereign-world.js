@@ -445,11 +445,57 @@ function locateMyAvatar({follow=false,inspect=false}={}){
   if(inspect){state.selected=id;state.renderer.setSelected(id);renderInspector();}
   toast(follow?'Following your Citizen':'Located your Citizen');return true;
 }
-function renderAll(){renderTop();renderActivity();renderInspector();renderMyAvatar();if(!$('societyHistory').hidden)renderHistory();}
+const DEVELOPMENT_EVENTS={
+  SOFTWARE_PROJECT_OPENED:'Opened a project',SOFTWARE_SOURCE_READ:'Studied source',
+  SOFTWARE_COMMITTED:'Committed source',SOFTWARE_TEST_PASSED:'Executed a passing test',
+  SOFTWARE_FAILED:'Development failed',WORLD_RULE_INSTALLED:'Installed a world rule',
+  WORLD_RULE_EXECUTED:'Executed a world rule',WORLD_RULE_FAULT:'World rule fault',
+  WORLD_RULE_REMOVED:'Restored the original rule',SOFTWARE_TOOL_EXECUTED:'Ran a development tool',
+};
+function renderProgrammableAge(){
+  const age=state.world?.programmableAge,out=$('programmableSummary');
+  if(!age){out.innerHTML='<p>No discovery has been recorded yet.</p>';return;}
+  const rule=age.installation,projects=age.projects||[],files=age.files||[],versions=age.versions||[],releases=age.releases||[],events=age.journal||[];
+  const label=id=>esc(citizenLabel(id));
+  const sourceButton=(path,hash)=>`<button class="tag" data-age-hash="${esc(hash)}" data-age-path="${esc(path)}">${esc(path)}</button>`;
+  out.innerHTML=`
+    <p>${label(age.discovered.actorId)} discovered programmable source · ${esc(dateLabel(age.discovered.worldMinute))}</p>
+    <h3>Active world rule</h3>
+    ${rule?`<p><code>${esc(rule.path)}</code> · revision ${Number(rule.revision)} · ${label(rule.actorId)}</p>
+      <p>${rule.fault?esc(rule.fault):`${Number(rule.applied||0)} executions${rule.changes?.length?' · first changed '+esc(rule.changes.join(', ')):''}`}</p>`:'<p>No world rule installed.</p>'}
+    <h3>Projects</h3>
+    ${projects.length?projects.map(project=>`<p><b>${label(project.actorId)}</b> ${esc(project.goal)}${project.feedback?`<br><small>${esc(project.feedback)}</small>`:''}</p>`).join(''):'<p>No projects recorded.</p>'}
+    <h3>Workspace · revision ${Number(age.revision)}</h3>
+    ${files.length?files.map(file=>sourceButton(file.path,file.hash)).join(' '):'<p>No files committed.</p>'}
+    <h3>Revision history</h3>
+    ${versions.length?[...versions].reverse().map(v=>`<p>Revision ${Number(v.revision)} · parent ${Number(v.parent)} · ${label(v.authorId)}<br>
+      ${v.changes.map(change=>change.hash?sourceButton(change.path,change.hash):`Removed ${esc(change.path)}`).join(' ')}</p>`).join(''):'<p>No revisions recorded.</p>'}
+    <h3>World releases</h3>
+    ${releases.length?[...releases].reverse().map(release=>`<p><b>${esc(DEVELOPMENT_EVENTS[release.type])}</b> · ${label(release.actorId)}
+      <small>${esc(dateLabel(release.worldMinute))} · revision ${Number(release.revision)}${release.path?' · '+esc(release.path):''}</small>
+      ${release.changes?.length?`<small>Changed ${esc(release.changes.join(', '))}</small>`:''}</p>`).join(''):'<p>No world releases recorded.</p>'}
+    <h3>Development log</h3>
+    ${events.length?[...events].reverse().map(e=>`<p><b>${label(e.actorId)}</b> · ${esc(DEVELOPMENT_EVENTS[e.type]||e.type)}
+      <small>${esc(dateLabel(e.worldMinute))}${e.path?' · '+esc(e.path):''}</small>${e.message?`<br><small>${esc(e.message)}</small>`:''}</p>`).join(''):'<p>No development events recorded.</p>'}`;
+}
+async function showProgrammableSource(path,hash){
+  const panel=$('programmableSource'),output=$('programmableCode');
+  panel.hidden=false;
+  panel.dataset.hash=hash;
+  $('programmablePath').textContent=path;
+  output.textContent='Loading source…';
+  try{
+    const {source}=await getJSON(`/api/v2/age/source/${encodeURIComponent(hash)}`);
+    if(panel.dataset.hash!==hash)return;
+    const pre=document.createElement('pre'),code=document.createElement('code');
+    code.textContent=source;pre.append(code);output.replaceChildren(pre);
+  }catch{if(panel.dataset.hash===hash)output.textContent='Source unavailable.';}
+}
+function renderAll(){renderTop();renderActivity();renderInspector();renderMyAvatar();if(!$('societyHistory').hidden)renderHistory();if(!$('programmableAge').hidden)renderProgrammableAge();}
 function toast(text){const d=document.createElement('div');d.className='toast';d.textContent=text;$('toastLayer').append(d);setTimeout(()=>d.remove(),3200);}
 async function sendIntent(){const intent=$('humanIntent').value.trim();if(!intent)return;const feedback=$('agentFeedback');feedback.textContent='Sending direction through the epistemic boundary…';try{const d=await getJSON('/api/v2/intent',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({intent})});feedback.textContent=d.ok?'Direction queued. Your avatar still decides and can fail.':'Direction rejected.';toast('Avatar direction queued');}catch(e){feedback.textContent=e.message==='401'?'Sign in with GitHub first.':`Unavailable: ${e.message}`;}}
 function toggleFullscreen(){document.fullscreenElement?document.exitFullscreen?.():$('game').requestFullscreen?.();}
-function closeWindows(){let closed=false;for(const id of ['societyHistory','agentWindow']){const el=$(id);if(el&&!el.hidden){el.hidden=true;closed=true;}}$('whyPanel').hidden=true;if(!closed&&state.selected){state.selected=null;state.renderer.setSelected(null);renderInspector();}else if(!closed&&state.renderer.follow)state.renderer.setFollow(null);}
+function closeWindows(){let closed=false;for(const id of ['societyHistory','agentWindow','programmableAge']){const el=$(id);if(el&&!el.hidden){el.hidden=true;closed=true;}}$('whyPanel').hidden=true;if(!closed&&state.selected){state.selected=null;state.renderer.setSelected(null);renderInspector();}else if(!closed&&state.renderer.follow)state.renderer.setFollow(null);}
 function isTyping(el){return ['INPUT','TEXTAREA','SELECT'].includes(el?.tagName)||el?.isContentEditable;}
 function openChronicle(category){
   if(category)$('historyCategory').value=category;
@@ -457,7 +503,14 @@ function openChronicle(category){
   $('societyHistory').hidden=false;
   renderHistory();
 }
-function wire(){const canvas=$('worldCanvas');canvas.addEventListener('worldselect',e=>{state.selected=e.detail.id;state.renderer.setSelected(state.selected);renderInspector();});canvas.addEventListener('dblclick',()=>state.renderer.center());document.addEventListener('click',e=>{const github=e.target.closest('[data-github-citizen]');if(github){locateGitHubCitizen(github.dataset.githubCitizen);return;}const c=e.target.closest('[data-citizen]');if(c){state.selected=c.dataset.citizen;state.renderer.setSelected(state.selected);renderInspector();}const h=e.target.closest('[data-event]');if(h)showWhy(h.dataset.event);const why=e.target.closest('[data-why-action]');if(why)showWhy(why.dataset.whyAction);});$('closeInspector').onclick=()=>{state.selected=null;state.renderer.setSelected(null);renderInspector();};$('toggleRail').onclick=()=>$('activityRail').classList.toggle('collapsed');$('historyOpen').onclick=()=>openChronicle();$('dialogueOpen').onclick=()=>openChronicle('dialogue');$('historyClose').onclick=()=>{$('societyHistory').hidden=true;$('whyPanel').hidden=true;};$('historySearch').oninput=renderHistory;$('historyCategory').onchange=()=>{$('whyPanel').hidden=true;renderHistory();};$('agentOpen').onclick=async()=>{$('agentWindow').hidden=false;await refreshMyAvatar({quiet:true});renderMyAvatar();};$('agentClose').onclick=()=>$('agentWindow').hidden=true;$('avatarLocate').onclick=()=>locateMyAvatar();$('avatarFollow').onclick=()=>locateMyAvatar({follow:true});$('avatarInspect').onclick=()=>locateMyAvatar({inspect:true});$('sendIntent').onclick=sendIntent;$('centerWorld').onclick=()=>state.renderer.center();$('fitPopulation').onclick=()=>{const ok=state.renderer.fitPopulation();toast(ok?'Framing all living Citizens':'No living Citizens to frame');};$('followSelected').onclick=()=>{state.renderer.setFollow(state.selected);toast(state.selected?'Following selected Citizen':'Select a Citizen first');};$('overlayKnowledge').onclick=()=>state.renderer.toggleOverlay('knowledge');$('overlayRelations').onclick=()=>state.renderer.toggleOverlay('relations');$('fullscreenWorld').onclick=toggleFullscreen;document.addEventListener('keydown',e=>{if(isTyping(e.target)){if(e.key==='Escape')e.target.blur();return}const k=e.key.toLowerCase();if(['arrowup','arrowdown','arrowleft','arrowright','w','a','s','d'].includes(k)){state.keys.add(k);e.preventDefault();}if(k==='f'){toggleFullscreen();e.preventDefault();}else if(k==='escape')closeWindows();else if(k==='h'){$('societyHistory').hidden=!$('societyHistory').hidden;if(!$('societyHistory').hidden)renderHistory();}else if(k==='c')state.renderer.center();else if(k==='v'){state.renderer.fitPopulation();e.preventDefault();}else if(k==='+'||k==='=')state.renderer.zoomBy(1.12);else if(k==='-')state.renderer.zoomBy(.89);});document.addEventListener('keyup',e=>state.keys.delete(e.key.toLowerCase()));window.addEventListener('blur',()=>state.keys.clear());}
+function wire(){
+  $('programmableOpen').onclick=()=>{$('programmableAge').hidden=false;renderProgrammableAge();};
+  $('programmableClose').onclick=()=>{$('programmableAge').hidden=true;};
+  $('programmableAge').addEventListener('click',event=>{
+    const button=event.target.closest('[data-age-hash]');
+    if(button)void showProgrammableSource(button.dataset.agePath,button.dataset.ageHash);
+  });
+  const canvas=$('worldCanvas');canvas.addEventListener('worldselect',e=>{state.selected=e.detail.id;state.renderer.setSelected(state.selected);renderInspector();});canvas.addEventListener('dblclick',()=>state.renderer.center());document.addEventListener('click',e=>{const github=e.target.closest('[data-github-citizen]');if(github){locateGitHubCitizen(github.dataset.githubCitizen);return;}const c=e.target.closest('[data-citizen]');if(c){state.selected=c.dataset.citizen;state.renderer.setSelected(state.selected);renderInspector();}const h=e.target.closest('[data-event]');if(h)showWhy(h.dataset.event);const why=e.target.closest('[data-why-action]');if(why)showWhy(why.dataset.whyAction);});$('closeInspector').onclick=()=>{state.selected=null;state.renderer.setSelected(null);renderInspector();};$('toggleRail').onclick=()=>$('activityRail').classList.toggle('collapsed');$('historyOpen').onclick=()=>openChronicle();$('dialogueOpen').onclick=()=>openChronicle('dialogue');$('historyClose').onclick=()=>{$('societyHistory').hidden=true;$('whyPanel').hidden=true;};$('historySearch').oninput=renderHistory;$('historyCategory').onchange=()=>{$('whyPanel').hidden=true;renderHistory();};$('agentOpen').onclick=async()=>{$('agentWindow').hidden=false;await refreshMyAvatar({quiet:true});renderMyAvatar();};$('agentClose').onclick=()=>$('agentWindow').hidden=true;$('avatarLocate').onclick=()=>locateMyAvatar();$('avatarFollow').onclick=()=>locateMyAvatar({follow:true});$('avatarInspect').onclick=()=>locateMyAvatar({inspect:true});$('sendIntent').onclick=sendIntent;$('centerWorld').onclick=()=>state.renderer.center();$('fitPopulation').onclick=()=>{const ok=state.renderer.fitPopulation();toast(ok?'Framing all living Citizens':'No living Citizens to frame');};$('followSelected').onclick=()=>{state.renderer.setFollow(state.selected);toast(state.selected?'Following selected Citizen':'Select a Citizen first');};$('overlayKnowledge').onclick=()=>state.renderer.toggleOverlay('knowledge');$('overlayRelations').onclick=()=>state.renderer.toggleOverlay('relations');$('fullscreenWorld').onclick=toggleFullscreen;document.addEventListener('keydown',e=>{if(isTyping(e.target)){if(e.key==='Escape')e.target.blur();return}const k=e.key.toLowerCase();if(['arrowup','arrowdown','arrowleft','arrowright','w','a','s','d'].includes(k)){state.keys.add(k);e.preventDefault();}if(k==='f'){toggleFullscreen();e.preventDefault();}else if(k==='escape')closeWindows();else if(k==='h'){$('societyHistory').hidden=!$('societyHistory').hidden;if(!$('societyHistory').hidden)renderHistory();}else if(k==='c')state.renderer.center();else if(k==='v'){state.renderer.fitPopulation();e.preventDefault();}else if(k==='+'||k==='=')state.renderer.zoomBy(1.12);else if(k==='-')state.renderer.zoomBy(.89);});document.addEventListener('keyup',e=>state.keys.delete(e.key.toLowerCase()));window.addEventListener('blur',()=>state.keys.clear());}
 function frame(now){const dt=Math.min(.05,(now-state.lastFrame)/1000||.016);state.lastFrame=now;const speed=260*dt;if(state.keys.has('w')||state.keys.has('arrowup'))state.renderer.panBy(0,speed);if(state.keys.has('s')||state.keys.has('arrowdown'))state.renderer.panBy(0,-speed);if(state.keys.has('a')||state.keys.has('arrowleft'))state.renderer.panBy(speed,0);if(state.keys.has('d')||state.keys.has('arrowright'))state.renderer.panBy(-speed,0);state.renderer.draw();if(now-state.lastHud>300){state.lastHud=now;renderTop();if(!$('inspector').hidden)renderInspector();}requestAnimationFrame(frame);}
 function installTestHooks(){window.render_game_to_text=()=>{if(!state.world)return JSON.stringify({status:'loading'});const w=state.world;return JSON.stringify({mode:state.mode,worldMinute:worldMinute(w),selectedId:state.selected,citizens:w.citizens.filter(c=>c.alive).map(c=>{const p=citizenPosition(c,w);return{id:c.id,x:Number(p.x.toFixed(3)),y:Number(p.y.toFixed(3)),action:c.currentAction?.type||null};}),structures:(w.buildings||[]).length,projects:(w.projects||[]).filter(p=>p.status==='construction').length});};}
 async function boot(){

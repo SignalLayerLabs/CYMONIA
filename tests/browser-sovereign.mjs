@@ -343,6 +343,26 @@ try {
   assert.ok(await dialogue.first().isVisible());
   assert.equal(await page.locator('#historyTimeline').evaluate(element=>element.scrollWidth>element.clientWidth),false);
 
+  // The panel reads code by hash and renders it as text.
+  const sourceHash='a'.repeat(64),source='export const markup = "<script>fixture</script>";';
+  liveWorld.clock.worldMinute++;
+  liveWorld.programmableAge={
+    discovered:{actorId:recoveredId,worldMinute:20},revision:1,projects:[{actorId:recoveredId,goal:'Change the seasonal cycle'}],
+    installation:{path:'/workspace/climate.js',revision:1,actorId:recoveredId,applied:4,changes:['temperatureC']},
+    files:[{path:'/workspace/climate.js',hash:sourceHash}],
+    versions:[{revision:1,parent:0,authorId:recoveredId,changes:[{path:'/workspace/climate.js',hash:sourceHash}]}],
+    journal:[{type:'WORLD_RULE_EXECUTED',actorId:recoveredId,worldMinute:20,path:'/workspace/climate.js'}]
+  };
+  await page.route(`**/api/v2/age/source/${sourceHash}`,route=>route.fulfill({json:{ok:true,source}}));
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>document.querySelector('.truth-badge').dataset.mode==='LIVE');
+  await page.locator('#programmableOpen').click();
+  assert.match(await page.locator('#programmableSummary').innerText(),/4 executions/);
+  await page.locator('#programmableSummary [data-age-hash]').first().click();
+  await page.locator('#programmableCode code').waitFor();
+  assert.equal(await page.locator('#programmableCode code').textContent(),source);
+  await page.locator('#programmableClose').click();
+
   await page.route('**/api/v2/state',route=>route.fulfill({status:503,body:'World unavailable'}));
   await page.goto(`${url}/?view=conversations`,{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>document.querySelector('.truth-badge')?.dataset.mode==='REPLAY');
