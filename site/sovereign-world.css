@@ -58,3 +58,12 @@
   .dialogue-entry .history-date{grid-column:2}
   .dialogue-entry .history-node{grid-row:2}
 }
+
+.age-window{display:flex;flex-direction:column}
+.age-window>header h2{margin:0}
+.age-content{overflow:auto;min-height:0;padding:0 12px 12px 0}
+.age-content h3{margin:1rem 0 .4rem}
+.age-content small{display:block;color:#544326}
+.age-content p{margin:.45rem 0;overflow-wrap:anywhere}
+.age-content pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:#282719;color:#f2ecd4}
+.age-content .tag{margin:.125rem}

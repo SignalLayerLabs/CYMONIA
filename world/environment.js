@@ -12,6 +12,14 @@ export function advanceEnvironment(world,fromMinute,toMinute){
   e.precipitation=Math.round(weather*1000)/1000;
   e.soilMoisture=Math.max(0,Math.min(1,Number(e.soilMoisture||.5)+e.precipitation*delta/5000-Math.max(0,e.temperatureC-15)*delta/2_000_000));
   e.pollution=Math.max(0,Number(e.pollution||0)-delta/2_000_000);
+  renewNaturalResources(world,fromMinute,toMinute);
+  return e;
+}
+
+export function renewNaturalResources(world,fromMinute,toMinute){
+  const delta=Math.max(0,toMinute-fromMinute),e=world.environment;
+  if(!delta)return;
+  e.naturalReservoirs??={waterKg:0,biomassKg:0,mineralKg:0};
   for(const d of world.resourceDeposits){
     if(!(d.renewPerDay>0))continue;
     const reservoir=renewalReservoir(d.type),wanted=d.renewPerDay*(delta/WORLD_MINUTES_PER_DAY)*resourceRenewalFactor(world,d,toMinute);
@@ -19,5 +27,4 @@ export function advanceEnvironment(world,fromMinute,toMinute){
     const available=Math.max(0,Number(e.naturalReservoirs[reservoir]||0)),actual=Math.min(wanted,available);
     d.quantity+=actual;e.naturalReservoirs[reservoir]=available-actual;
   }
-  return e;
 }
