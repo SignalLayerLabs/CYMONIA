@@ -334,7 +334,14 @@ export class KnowledgeArchive {
     this.cache.clear();this.cachedCodeUnits=0;
     this.serializedCache.clear();this.serializedCodeUnits=0;
     this.binCache.clear();this.binCacheBytes=0;
-    if(dropLookupIndexes)for(const store of this.stores)store.lookupIndex=null;
+    if(dropLookupIndexes){
+      this.entityMatchCache.clear();this.entityMatchIndices=0;
+      for(const store of this.stores){
+        store.lookupIndex=null;
+        store.views.clear();
+        store.entityCache.clear();store.entityCacheIndices=0;
+      }
+    }
   }
   recordUnits(id,offset){
     const ends=this.pages.get(id)?.ends;

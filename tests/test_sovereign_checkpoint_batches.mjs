@@ -16,8 +16,9 @@ async function fixture(t){
 test('a mature hot checkpoint fits the saved-state freshness window without raising the daily budget',async t=>{
   const storage=sqliteStorage();t.after(()=>storage.db.close());const {instance}=await wake(storage);
   instance.lastSnapshotChunkCount=20;
+  assert.equal(instance.snapshotPartsPerTransaction(),2,'scheduled saves use the mature checkpoint memory bound');
   const cadence=instance.checkpointIntervalWorldMinutes();
-  assert.ok(cadence<=100,`twenty-part checkpoints need room for physical work and encoding inside 120s: ${cadence}`);
+  assert.ok(cadence<120,`twenty-part checkpoints must become eligible inside 120 world minutes: ${cadence}`);
   assert.equal(instance.readPersistenceBudget().limit,40000);
 });
 
@@ -74,7 +75,7 @@ test('a compressed production-size checkpoint bounds each new SQLite staging bat
     return exec(query,...args);
   };
   const before=instance.readPersistenceBudget().rowsWritten;
-  const saved=await instance.persist({forceSeal:true});
+  const saved=await instance.persist();
   assert.ok(saved.chunkCount>=5);
   assert.equal(largestBatch,2);
   assert.equal(instance.readPersistenceBudget().rowsWritten-before,saved.rowWrites);

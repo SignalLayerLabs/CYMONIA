@@ -76,7 +76,6 @@ const LARGE_SNAPSHOT_PARTS_PER_TRANSACTION=2;
 // resident world. Use the small-batch path before staging the 18-part saves
 // observed with over two million live knowledge entries.
 const RESIDENT_CACHE_RELEASE_PART_COUNT=16;
-const LARGE_SNAPSHOT_PART_COUNT=24;
 const MAX_CATCHUP_WORLD_MINUTES=90;
 const ALARM_MAX_ADVANCE_WORLD_MINUTES=30;
 const MAX_OUTAGE_WORLD_MINUTES=360;
@@ -738,7 +737,7 @@ export class SovereignWorld {
     publicSnapshot,
   }){
     const releaseResidentCaches=this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT;
-    const partsPerTransaction=this.snapshotPartsPerTransaction(forceSeal);
+    const partsPerTransaction=this.snapshotPartsPerTransaction();
     // Reserve enough headroom before staging: the exact chunk count is known
     // only after streaming, and an incomplete inactive slot still costs rows.
     const stagedBins=this.knowledgeArchive?.stagedBinCount()||0;
@@ -1040,11 +1039,10 @@ export class SovereignWorld {
 
     return canonical;
   }
-  snapshotPartsPerTransaction(forceSeal=false){
-    // Recovery seals can use smaller batches before settling back to the
-    // row-budgeted regular cadence.
-    const threshold=forceSeal?RESIDENT_CACHE_RELEASE_PART_COUNT:LARGE_SNAPSHOT_PART_COUNT;
-    return this.lastSnapshotChunkCount>=threshold
+  snapshotPartsPerTransaction(){
+    // Both scheduled saves and recovery seals stage the same resident graph.
+    // Cap the compressed SQLite batch whenever the mature world is resident.
+    return this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT
       ?LARGE_SNAPSHOT_PARTS_PER_TRANSACTION:SNAPSHOT_PARTS_PER_TRANSACTION;
   }
   checkpointIntervalWorldMinutes(){

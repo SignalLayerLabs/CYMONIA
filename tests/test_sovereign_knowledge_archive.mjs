@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {learn,forget,knows,advanceWorldTo,publicWorld} from '../world/index.js';
+import {knowledgeForEntity} from '../world/knowledge-storage.js';
 import {sqliteStorage,wake} from './helpers/sovereign-sqlite.mjs';
 
 const entries=()=>Array.from({length:2400},(_,i)=>({concept:`archive:${i}`,confidence:.7,active:true,
@@ -20,6 +21,23 @@ test('a newly learned entry remains a live reference after page flushing and res
   assert.equal(restored.knowledge[0].confidence,.9);
   assert.equal(restored.knowledge[0].provenance[0].eventId,'updated');
   assert.equal(knows(restored,'new-reference'),false);
+});
+
+test('dropping mature checkpoint caches preserves live evidence references and entity lookup',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),citizen=instance.world.citizens[0],archive=instance.knowledgeArchive;
+  citizen.knowledge=entries().slice(0,5);
+  instance.registerCitizenEvidence();
+  const [record]=knowledgeForEntity(citizen,'object:0');
+  assert.equal(archive.entityMatchCache.size,1);
+  archive.releaseReadCaches({dropLookupIndexes:true});
+  assert.equal(archive.entityMatchCache.size,0);
+  record.confidence=.9;
+  assert.equal(knowledgeForEntity(citizen,'object:0')[0].confidence,.9);
+  assert.equal(archive.entityMatchIndices,1);
+  await instance.persist();
+  const {instance:restored}=await wake(storage);
+  assert.equal(knowledgeForEntity(restored.world.citizens[0],'object:0')[0].confidence,.9);
 });
 
 test('private knowledge survives restart while resident records stay bounded',async t=>{
