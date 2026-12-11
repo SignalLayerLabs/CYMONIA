@@ -582,8 +582,8 @@ export class SovereignWorld {
     if(this.ctx&&this.sql?.exec)this.knowledgeArchive??=this.createKnowledgeArchive(this.evidencePool);
     for(const citizen of this.world?.citizens||[]){this.evidencePool.hydrateCitizen(citizen);this.knowledgeArchive?.attach(citizen);}
   }
-  async yieldRuntime(){
-    await this.ctx.storage.sync?.();
+  async yieldRuntime({syncStorage=true}={}){
+    if(syncStorage)await this.ctx.storage.sync?.();
     // Resolved stream/storage promises can form a continuous microtask chain.
     // A timer yields to incoming heartbeats and buffered storage completions.
     await new Promise(resolve=>setTimeout(resolve,1));
@@ -788,7 +788,9 @@ export class SovereignWorld {
       clock:snapshotClock,
       ledgerHead,
       maxCodeUnits:BINARY_SNAPSHOT_CHUNK_BYTES,
-      onProgress:()=>this.yieldRuntime(),
+      // Input yields keep the encoder responsive. The output batches and
+      // manifest publication already synchronize the actual SQLite writes.
+      onProgress:()=>this.yieldRuntime({syncStorage:false}),
       packedKnowledge:'shared-indices-v1',
       binaryParts:true,
       publicSnapshot,
@@ -912,7 +914,7 @@ export class SovereignWorld {
       maxCodeUnits:ENCODED_SNAPSHOT_CHUNK_CODE_UNITS,
       jsonPrefix:'{"ok":true,"world":',
       jsonSuffix:'}',
-      onProgress:()=>this.yieldRuntime(),
+      onProgress:()=>this.yieldRuntime({syncStorage:false}),
     });
     const snapshot=joinSnapshot(encoded.parts);
     if(capture)return {format:'public-checkpoint-v1',worldId:this.world.worldId,worldMinute:minute,
