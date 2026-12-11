@@ -74,6 +74,7 @@ jobs:
       - name: Deploy canonical Durable Object world
         run: |
           node scripts/build_programmable_source.mjs
+          npx wrangler deploy --config wrangler.executor.toml
           npx wrangler deploy --config wrangler.world.toml
 
   deploy-pages:
