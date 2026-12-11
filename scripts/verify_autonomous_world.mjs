@@ -34,9 +34,16 @@ export function verifyAutonomousSamples(a,b,sa,sb,nowMs,{minAdvanceMinutes=120,q
 
 export function quietIntervalMs(argv){
   const index=argv.indexOf('--quiet-ms');
-  const quietMs=Number(index<0?180_000:argv[index+1]);
+  // A mature world can save every 112 world minutes. Allow two normal saves
+  // even when the baseline follows a checkpoint.
+  const quietMs=Number(index<0?300_000:argv[index+1]);
   assert.ok(Number.isFinite(quietMs)&&quietMs>=180_000&&quietMs<=1_800_000,'quiet interval must be 3–30 minutes');
   return quietMs;
+}
+
+export function minimumAutonomousAdvance(quietMs){
+  const expectedMinutes=quietMs/1000;
+  return Math.ceil(Math.max(expectedMinutes*2/3,expectedMinutes-120));
 }
 export async function verifyAutonomousEnd(read,a,sa,options){
   const b=await read('health'),healthObservedRealMs=Date.now();
@@ -76,7 +83,7 @@ async function main(){
   console.log('QUIET_BEGIN',JSON.stringify({worldId:a.world_id,minute:a.world_minute,quietMs}));
   await pause(quietMs);
   const quietEndedRealMs=Date.now();
-  const proof=await verifyAutonomousEnd(read,a,sa,{quietEndedRealMs,minAdvanceMinutes:Math.max(120,quietMs/1000-120)});
+  const proof=await verifyAutonomousEnd(read,a,sa,{quietEndedRealMs,minAdvanceMinutes:minimumAutonomousAdvance(quietMs)});
   console.log('PASS_AUTONOMOUS_WORLD',JSON.stringify(proof));
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{console.error(error);process.exitCode=1;});
