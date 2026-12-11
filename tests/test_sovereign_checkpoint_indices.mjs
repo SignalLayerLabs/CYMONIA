@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {KnowledgeArchive} from '../worker/src/knowledge-archive.js';
+import {KnowledgeArchive,knowledgeColumnBatch} from '../worker/src/knowledge-archive.js';
 import {encodeWorldSnapshotParts,decodeSnapshot,decodeWorldSnapshot} from '../worker/src/persistence.js';
 import {sqliteStorage,wake} from './helpers/sovereign-sqlite.mjs';
 
@@ -108,6 +108,23 @@ test('checkpoint encoding does not copy an entire known entity index before stre
   const encoded=await packed(instance.world);
   const restored=await decodeWorldSnapshot(encoded.parts);
   assert.deepEqual(restored.citizens[0].knownEntityIds,expected);
+});
+
+test('large personal entity lists use compact columns and keep array membership across a cold restart',async t=>{
+  const {storage,instance}=await fixture(t,{count:800,citizens:2});
+  const citizen=instance.world.citizens[0],other=instance.world.citizens[1];
+  assert.ok(knowledgeColumnBatch(citizen.knownEntityIds),'mature lists use bounded checkpoint columns');
+  const initial=[...citizen.knownEntityIds],privateId='private-new-entity';
+  assert.equal(citizen.knownEntityIds.push(privateId),initial.length+1);
+  assert.equal(citizen.knownEntityIds.at(-1),privateId);
+  assert.deepEqual(citizen.knownEntityIds.slice(-2),[initial.at(-1),privateId]);
+  assert.equal(citizen.knownEntityIds.includes(privateId,-1),true);
+  assert.equal(citizen.knownEntityIds.includes(initial[0],1),false);
+  assert.equal(other.knownEntityIds.includes(privateId),false);
+  await instance.persist();
+  const {instance:restored}=await wake(storage);
+  assert.deepEqual([...restored.world.citizens[0].knownEntityIds],[...initial,privateId]);
+  assert.equal(restored.world.citizens[1].knownEntityIds.includes(privateId),false);
 });
 
 test('canonical checkpoints write a shared physical page and bin only once',async t=>{
