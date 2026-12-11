@@ -4,6 +4,7 @@ import {knowledgeStorage} from './knowledge-storage.js';
 import {CompactStringIndex} from './compact-string-index.js';
 const knowledgeIndexes=new WeakMap();
 const entityIndexes=new WeakMap();
+export function releaseEntityLookup(citizen){entityIndexes.delete(citizen.knownEntityIds);}
 export function remembersEntity(citizen,entityId){
   const entries=citizen.knownEntityIds;
   if(!Array.isArray(entries))return false;
