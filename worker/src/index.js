@@ -792,6 +792,7 @@ export class SovereignWorld {
       onProgress:()=>this.yieldRuntime({syncStorage:false}),
       packedKnowledge:'shared-indices-v1',
       binaryParts:true,
+      binaryPartPoolSize:releaseResidentCaches?partsPerTransaction:0,
       publicSnapshot,
       onPart:part=>{
         if(chunkCount>=MAX_STAGED_SNAPSHOT_PARTS)throw new Error('sovereign_snapshot_exceeds_staging_limit');
