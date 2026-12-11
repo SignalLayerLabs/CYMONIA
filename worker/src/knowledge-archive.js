@@ -9,6 +9,7 @@ const BACKING_BYTES=32*1024*1024;
 const BIN_BYTES=1024*1024,BIN_CACHE_BYTES=8*1024*1024;
 const VERIFY_BATCH_BINS=32,VERIFY_BATCH_BYTES=512*1024;
 const INDEX_STRINGS=65536,INDEX_STRING_UNITS=2*1024*1024;
+const MIN_COMPACT_KNOWN_ENTITIES=512;
 const encoder=new TextEncoder(),decoder=new TextDecoder();
 const numeric=key=>typeof key==='string'&&/^(0|[1-9][0-9]*)$/.test(key);
 // Parsed strings can retain their large Citizen JSON backing buffer in V8.
@@ -62,11 +63,13 @@ function indexColumn(source=[],boolean=false,minimumBytes=2,encode=null){
       const index=Number(key);write(index,value);length=Math.max(length,index+1);return true;
     }
   });
-  columnStorage.set(column,{batch,bytes:()=>data.byteLength,read:index=>index<length?data[index]:undefined});
+  columnStorage.set(column,{batch,bytes:()=>data.byteLength,read:index=>index<length?data[index]:undefined,
+    includes:(value,fromIndex)=>data.subarray(0,length).includes(value,fromIndex)});
   return column;
 }
 
 export function knowledgeColumnBatch(column){return columnStorage.get(column)?.batch;}
+export function knowledgeColumnRead(column){return columnStorage.get(column)?.read;}
 
 export function checkpointColumn(length,at){
   const batch=(start,end)=>{
@@ -83,8 +86,9 @@ export function checkpointColumn(length,at){
 // immutable strings. Keep ownership and ordering private in each column,
 // while keeping a shared string dictionary for the live archive.
 class SharedStringColumn {
-  constructor(archive,source=[]){
+  constructor(archive,source=[],shareNestedStrings=true){
     this.archive=archive;
+    this.shareNestedStrings=shareNestedStrings;
     this.other=new Map();
     this.codes=indexColumn(source,false,2,(value,index)=>this.encode(value,index));
     this.readCode=columnStorage.get(this.codes).read;
@@ -96,7 +100,7 @@ class SharedStringColumn {
     if(value===null)return 0;
     if(typeof value==='string')return this.archive.stringCode(value);
     if(value!==undefined){
-      const stored=Array.isArray(value)?value.map(item=>typeof item==='string'
+      const stored=this.shareNestedStrings&&Array.isArray(value)?value.map(item=>typeof item==='string'
         ?this.archive.columnStrings[this.archive.stringCode(item)]:item):value;
       this.other.set(index,stored);
     }
@@ -117,6 +121,55 @@ class SharedStringColumn {
     const length=this.length;
     for(let i=0;i<length;i++)yield this.at(i);
   }
+}
+
+function compactEntityList(archive,values){
+  // Live membership appends IDs and keeps the existing ordered array reads.
+  const column=new SharedStringColumn(archive,values,false),read=i=>column.at(i);
+  const includesCode=columnStorage.get(column.codes).includes;
+  const append=(...incoming)=>{
+    for(const entry of incoming)column.set(column.length,entry);
+    return column.length;
+  };
+  const at=index=>{
+    const offset=Math.trunc(index)||0;
+    return read(offset<0?column.length+offset:offset);
+  };
+  const includes=(value,fromIndex)=>{
+    const code=value===null?0:archive.columnStringCodes.get(value);
+    if(code!==undefined)return includesCode(code,fromIndex);
+    if(typeof value==='string')return false;
+    return Array.prototype.includes.call(list,value,fromIndex);
+  };
+  const list=new Proxy([],{
+    get(target,key,receiver){
+      if(key==='length')return column.length;
+      if(key==='push')return append;
+      if(key==='at')return at;
+      if(key==='includes')return includes;
+      if(key===Symbol.iterator)return ()=>column[Symbol.iterator]();
+      if(numeric(key))return read(Number(key));
+      return Reflect.get(target,key,receiver);
+    },
+    has(target,key){return numeric(key)?Number(key)<column.length:Reflect.has(target,key);},
+    ownKeys(target){return Array.from({length:column.length},(_,i)=>String(i)).concat(Reflect.ownKeys(target));},
+    getOwnPropertyDescriptor(target,key){
+      if(numeric(key)&&Number(key)<column.length)
+        return {value:read(Number(key)),writable:true,enumerable:true,configurable:true};
+      return Reflect.getOwnPropertyDescriptor(target,key);
+    },
+    set(target,key,value){
+      if(numeric(key)&&Number(key)<=column.length){column.set(Number(key),value);return true;}
+      if(key==='length'&&value===column.length)return true;
+      throw new Error('known_entity_list_requires_contiguous_membership');
+    },
+  });
+  columnStorage.set(list,{read,batch:(start,end)=>{
+    const result=new Array(end-start);
+    for(let i=start;i<end;i++)result[i-start]=read(i);
+    return result;
+  }});
+  return list;
 }
 
 // Immutable compressed pages are packed once into durable bins. The guarded
@@ -184,8 +237,13 @@ export class KnowledgeArchive {
     return owned;
   }
   shareCitizenEntityIds(citizen){
-    if(Array.isArray(citizen.knownEntityIds))for(let i=0;i<citizen.knownEntityIds.length;i++)
-      citizen.knownEntityIds[i]=this.internIndexString(citizen.knownEntityIds[i]);
+    const ids=citizen.knownEntityIds;
+    if(!Array.isArray(ids)||columnStorage.has(ids))return;
+    if(ids.length>=MIN_COMPACT_KNOWN_ENTITIES){
+      citizen.knownEntityIds=compactEntityList(this,ids);
+      return;
+    }
+    for(let i=0;i<ids.length;i++)ids[i]=this.internIndexString(ids[i]);
   }
   dropEntityMatches(entry){
     this.entityMatchCache.delete(entry);this.entityMatchIndices-=entry.indices.length;
@@ -387,7 +445,10 @@ export class KnowledgeArchive {
     flush();
   }
   attach(citizen){
-    if(citizen.knowledge?.runtimeKnowledgeArchive===this)return citizen.knowledge;
+    if(citizen.knowledge?.runtimeKnowledgeArchive===this){
+      if(citizen.knownEntityIds?.length>=MIN_COMPACT_KNOWN_ENTITIES)this.shareCitizenEntityIds(citizen);
+      return citizen.knowledge;
+    }
     if(['knowledge-packed-v1','knowledge-packed-v2'].includes(citizen.knowledge?.format)){
       try{return this.restore(citizen);}
       catch(error){if(String(error?.message||error).startsWith('knowledge_'))throw error;

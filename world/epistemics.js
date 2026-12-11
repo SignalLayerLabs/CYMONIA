@@ -17,7 +17,7 @@ export function remembersEntity(citizen,entityId){
   // truncated lists rebuild automatically; buckets refer to the canonical
   // array so mature Citizens do not keep a second copy of all their IDs.
   for(let i=index.length;i<entries.length;i++){
-    index.ids.set(entries[i],i);
+    index.ids.set(entries.at(i),i);
   }
   index.length=entries.length;
   return index.ids.has(entityId);
