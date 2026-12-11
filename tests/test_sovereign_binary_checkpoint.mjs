@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash,randomBytes} from 'node:crypto';
 import {encodeWorldSnapshotParts,decodeWorldSnapshot,compressedSnapshotByteStream} from '../worker/src/persistence.js';
 import {sqliteStorage,wake} from './helpers/sovereign-sqlite.mjs';
+import {remembersEntity} from '../world/epistemics.js';
+import {CompactStringIndex} from '../world/compact-string-index.js';
 
 test('binary gzip parts preserve exact private bytes and seals while avoiding base64 row overhead',async()=>{
   const world={version:2,worldId:'binary-world',clock:{worldMinute:8},citizens:[{id:'private',note:randomBytes(8000).toString('base64')+'🌍\uD800'}],ledger:[]};
@@ -59,6 +61,23 @@ test('canonical encoding releases disposable read caches after durable bin stagi
   assert.equal(instance.world.citizens[0].knowledge[2999].provenance[0].eventId,'original:2999');
   const {instance:r}=await wake(storage);assert.equal(r.world.citizens[0].knowledge[0].provenance[0].eventId,'original:0');
   assert.equal(r.world.citizens[0].knowledge[2999].provenance[0].eventId,'original:2999');
+});
+
+test('a mature checkpoint clears the derived entity index and keeps all known entities',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),citizen=instance.world.citizens[0];
+  citizen.knownEntityIds.push('shared-observed-entity');
+  let usedIndex;
+  const has=CompactStringIndex.prototype.has;
+  t.mock.method(CompactStringIndex.prototype,'has',function(key){usedIndex=this;return has.call(this,key);});
+  assert.ok(remembersEntity(citizen,'shared-observed-entity'));
+  const previousIndex=usedIndex;
+  instance.lastSnapshotChunkCount=20;
+  await instance.persist();
+  assert.ok(remembersEntity(citizen,'shared-observed-entity'));
+  assert.notEqual(usedIndex,previousIndex);
+  const {instance:restored}=await wake(storage);
+  assert.ok(remembersEntity(restored.world.citizens[0],'shared-observed-entity'));
 });
 
 test('large scalar index columns keep identical wire bytes with bounded serializer work',async t=>{

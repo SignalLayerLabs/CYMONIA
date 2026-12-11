@@ -18,6 +18,7 @@ import {
   worldMinuteAt,
   REAL_MS_PER_WORLD_MINUTE,
   queueCognition,
+  releaseEntityLookup,
   takeCognitionCandidate,
   trimCitizenMemories,
 } from '../../world/index.js';
@@ -976,6 +977,7 @@ export class SovereignWorld {
       // canonical graph is still resident. Discard disposable simulation
       // caches before this phase, then clear the projection caches in staging.
       this.knowledgeArchive?.releaseReadCaches({dropLookupIndexes:true});
+      for(const citizen of this.world.citizens)releaseEntityLookup(citizen);
     }
     console.log('CYMONIA_PUBLIC_CHECKPOINT_BEGIN',JSON.stringify({worldMinute}));
     try{
