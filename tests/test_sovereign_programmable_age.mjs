@@ -5,6 +5,7 @@ import {createSovereignGenesis,advanceWorldTo,publicWorld,verifyLedger,compactLe
 import {advanceEnvironment} from '../world/environment.js';
 import {createProgrammableHost} from '../worker/src/programmable-runtime.js';
 import {executeGuest} from '../worker/src/guest-javascript.js';
+import {advanceWorldWithGuest} from '../worker/src/index.js';
 import {loadMachine} from '../worker/src/vendor/quickjs.js';
 import {sqliteStorage,wake} from './helpers/sovereign-sqlite.mjs';
 import {decodeWorldSnapshot,encodeWorldSnapshotParts} from '../worker/src/persistence.js';
@@ -126,4 +127,38 @@ test('a Durable Object exposes only committed source across a storage wake',asyn
   const response=await restored.fetch(request());
   assert.equal(response.status,200);
   assert.deepEqual(await response.json(),{ok:true,hash,source});
+});
+
+
+test('the asynchronous executor applies each result at its own world boundary and tolerates transport outages',async()=>{
+  const world=createSovereignGenesis({realEpochMs:0,seed:53}),[actor]=world.citizens;
+  world.citizens=[actor];
+  let available=true;
+  const remote=createProgrammableHost(null,sourceFiles,'source-fixture',{async dispatch(invocation){
+    await Promise.resolve();
+    if(!available)throw Object.assign(new Error('Executor unavailable'),{transient:true});
+    const value=executeGuest(machine,{...invocation,readFile:path=>invocation.files[path]??sourceFiles[path]});
+    return {value,imports:{}};
+  }});
+  const path='/workspace/async-rule.js';
+  await remote.turn(world,actor,{action:'read',path:sourcePath,goal:'Track the time of each executed change'});
+  await remote.turn(world,actor,edit(0,path,`export function step({environment,realm,frame}){
+    return {environment:{...environment,temperatureC:25},realm:{...realm,frames:[...(realm.frames||[]),[frame.from,frame.to]]}};
+  }`));
+  await remote.turn(world,actor,{action:'install',revision:1,path});
+  await advanceWorldWithGuest(world,65000,100,1000,{maxSegments:3},remote);
+  const completed=world.clock.worldMinute;
+  const frames=world.programmableAge.realm.frames;
+  assert.equal(world.environment.temperatureC,25);
+  assert.equal(frames[0][0],0);
+  assert.equal(frames.at(-1)[1],completed);
+  assert.ok(frames.every(([from],i)=>i===0||from===frames[i-1][1]));
+  available=false;
+  await advanceWorldWithGuest(world,(completed+1)*1000,100,1000,{maxSegments:1},remote);
+  assert.equal(world.clock.worldMinute,completed+1);
+  assert.equal(world.programmableAge.installation.fault,null);
+  assert.notEqual(world.environment.temperatureC,25);
+  available=true;
+  await advanceWorldWithGuest(world,(completed+2)*1000,100,1000,{maxSegments:1},remote);
+  assert.equal(world.environment.temperatureC,25);
 });

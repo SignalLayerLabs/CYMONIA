@@ -22,3 +22,7 @@ class_name = "SovereignWorld"
 [[migrations]]
 tag = "sovereign-v2-genesis"
 new_sqlite_classes = ["SovereignWorld"]
+
+[[services]]
+binding = "PROGRAMMABLE_EXECUTOR"
+service = "cymonia-programmable-executor"

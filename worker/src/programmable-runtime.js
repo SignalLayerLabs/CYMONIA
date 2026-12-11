@@ -19,16 +19,25 @@ function feedback(project,value){
   project.feedback=String(value).slice(0,FEEDBACK_LIMIT);
 }
 
-export function createProgrammableHost(machine,sourceFiles,sourceRevision){
+export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispatch=null}={}){
   function run(world,path,entry,input,files,mount=sourceFiles,imports=null){
-    const age=world.programmableAge;
-    return executeGuest(machine,{path,entry,input,minute:world.clock.worldMinute,
-      seed:hash32(`${world.seed}|${world.clock.worldMinute}|${path}`),
-      readFile:name=>{
-        const source=worldFile(age,mount,name,files);
-        if(imports&&Object.hasOwn(mount,name))imports[name]=source;
-        return source;
-      }});
+    const age=world.programmableAge,minute=world.clock.worldMinute;
+    const seed=hash32(`${world.seed}|${minute}|${path}`);
+    if(dispatch)return dispatch({
+      path,entry,input,seed,minute,
+      files:Object.fromEntries(Object.entries(files).map(([name,hash])=>[name,age.sources[hash]])),
+      sourceRevision:mount===sourceFiles?sourceRevision:null,
+      mount:mount===sourceFiles?null:mount,
+      knownImports:Object.keys(imports||{}),
+    }).then(({value,imports:discovered})=>{
+      if(imports&&discovered)Object.assign(imports,discovered);
+      return value;
+    });
+    return executeGuest(machine,{path,entry,input,minute,seed,readFile:name=>{
+      const source=worldFile(age,mount,name,files);
+      if(imports&&Object.hasOwn(mount,name))imports[name]=source;
+      return source;
+    }});
   }
 
   function discover(world,actor){
@@ -90,8 +99,9 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision){
           if(decision.revision!==age.revision)throw new Error('Test the current workspace revision');
           if(!path.startsWith('/workspace/')||!Object.hasOwn(age.files,path))throw new Error('Choose a module in the workspace');
           const input=frameInput(world,world.clock.worldMinute,world.clock.worldMinute+1);
-          const sourceImports={};
-          const result=validateRealmResult(input,run(world,path,'step',input,age.files,sourceFiles,sourceImports));
+          const sourceImports={},installedFiles=age.files,revision=age.revision;
+          const result=validateRealmResult(input,await run(world,path,'step',input,installedFiles,sourceFiles,sourceImports));
+          if(age.revision!==revision)throw new Error('Workspace changed during the test');
           recordDevelopment(world,actor,'SOFTWARE_TEST_PASSED',{path,revision:age.revision});
           if(decision.action==='install'){
             // Pin every import to this revision. Later edits become live only on installation.
@@ -105,7 +115,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision){
         case 'tool': {
           path=guestPath(decision.path);
           if(decision.revision!==age.revision||!Object.hasOwn(age.files,path))throw new Error('Choose a tool at the current revision');
-          const result=run(world,path,'develop',{input:decision.input??null,files:Object.fromEntries(
+          const result=await run(world,path,'develop',{input:decision.input??null,files:Object.fromEntries(
             Object.entries(age.files).map(([name,hash])=>[name,age.sources[hash]])),
           },age.files);
           if(!Array.isArray(result?.edits)||!result.edits.length)throw new Error('Tool must return a non-empty edits array');
@@ -126,44 +136,70 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision){
         default: throw new Error('Unknown development tool');
       }
     }catch(error){
+      if(error.transient){
+        console.error('CYMONIA_PROGRAMMABLE_EXECUTOR_UNAVAILABLE',error.message);
+        return true;
+      }
       feedback(project,error.message);
       recordDevelopment(world,actor,'SOFTWARE_FAILED',{action:String(decision.action).slice(0,32),path:path??null,message:project.feedback});
     }
     return true;
   }
 
-  function stepEnvironment(world,from,to,baseline){
+  function prepareEnvironment(world,from,to){
     const age=world.programmableAge,installation=age?.installation;
-    if(!installation||installation.fault){baseline(world,from,to);return;}
+    if(!installation||installation.fault)return null;
     const input=frameInput(world,from,to);
+    const mount=installation.sourceRevision===sourceRevision?sourceFiles:installation.sourceImports||{};
+    const sourceImports=mount===sourceFiles?{...installation.sourceImports}:null;
+    const read=value=>{
+      try{return {input,result:validateRealmResult(input,value),sourceImports};}
+      catch(error){return {error};}
+    };
     try{
-      const mount=installation.sourceRevision===sourceRevision?sourceFiles:installation.sourceImports||{};
-      const result=validateRealmResult(input,run(world,installation.path,'step',input,installation.files,mount,
-        installation.sourceRevision===sourceRevision?installation.sourceImports:null));
-      const first=installation.applied===0;
-      const changes=first?Object.keys(result.environment).filter(key=>
-        JSON.stringify(result.environment[key])!==JSON.stringify(input.environment[key])):null;
-      world.environment=result.environment;age.realm=result.realm;
-      renewNaturalResources(world,from,to);
-      installation.applied++;
-      if(first){
-        installation.changes=changes;
+      const value=run(world,installation.path,'step',input,installation.files,mount,sourceImports);
+      return dispatch?value.then(read,error=>({error})):read(value);
+    }catch(error){return {error};}
+  }
+
+  function applyEnvironment(world,from,to,baseline,prepared){
+    if(!prepared){baseline(world,from,to);return;}
+    const age=world.programmableAge,installation=age.installation;
+    if(prepared.error){
+      if(prepared.error.transient){
+        console.error('CYMONIA_PROGRAMMABLE_EXECUTOR_UNAVAILABLE',prepared.error.message);
+      }else{
+        installation.fault=String(prepared.error.message).slice(0,FEEDBACK_LIMIT);
         const release=age.releases?.find(item=>item.eventId===installation.releaseId);
-        if(release){release.firstExecutionWorldMinute=to;release.changes=changes;}
-        recordDevelopment(world,{id:installation.actorId},'WORLD_RULE_EXECUTED',{path:installation.path,
-          revision:installation.revision,from,to,changes});
+        if(release){release.fault=installation.fault;release.faultWorldMinute=to;}
+        const project=age.projects[installation.actorId];
+        if(project)feedback(project,installation.fault);
+        recordDevelopment(world,{id:installation.actorId},'WORLD_RULE_FAULT',{path:installation.path,
+          revision:installation.revision,message:installation.fault});
       }
-    }catch(error){
-      installation.fault=String(error.message).slice(0,FEEDBACK_LIMIT);
-      const release=age.releases?.find(item=>item.eventId===installation.releaseId);
-      if(release){release.fault=installation.fault;release.faultWorldMinute=to;}
-      const project=age.projects[installation.actorId];
-      if(project)feedback(project,installation.fault);
-      recordDevelopment(world,{id:installation.actorId},'WORLD_RULE_FAULT',{path:installation.path,
-        revision:installation.revision,message:installation.fault});
       baseline(world,from,to);
+      return;
+    }
+    const {input,result,sourceImports}=prepared;
+    if(sourceImports)installation.sourceImports=sourceImports;
+    const first=installation.applied===0;
+    const changes=first?Object.keys(result.environment).filter(key=>
+      JSON.stringify(result.environment[key])!==JSON.stringify(input.environment[key])):null;
+    world.environment=result.environment;age.realm=result.realm;
+    renewNaturalResources(world,from,to);
+    installation.applied++;
+    if(first){
+      installation.changes=changes;
+      const release=age.releases?.find(item=>item.eventId===installation.releaseId);
+      if(release){release.firstExecutionWorldMinute=to;release.changes=changes;}
+      recordDevelopment(world,{id:installation.actorId},'WORLD_RULE_EXECUTED',{path:installation.path,
+        revision:installation.revision,from,to,changes});
     }
   }
 
-  return {discover,context,turn,stepEnvironment};
+  function stepEnvironment(world,from,to,baseline){
+    return applyEnvironment(world,from,to,baseline,prepareEnvironment(world,from,to));
+  }
+
+  return {discover,context,turn,stepEnvironment,prepareEnvironment,applyEnvironment};
 }

@@ -1,4 +1,5 @@
 import {advanceEnvironment} from '../../world/environment.js';
+import {nextWorldBoundary} from '../../world/engine.js';
 import {applySystemRepair,applyHumanSystemRepair} from '../../world/system-repair.js';
 import {
   createSovereignGenesis,
@@ -156,6 +157,7 @@ async function askAI(env,context){
 const DEVELOPMENT_PROMPT=`You are a citizen of CYMONIA. Decide for yourself whether to investigate digital programming. Return JSON with action "pass" if you have no reason to work. Otherwise choose an original goal from your own interests and observations. Begin by reading a real source file with your goal. A world filesystem contains the actual JavaScript source under /source/world and documentation under /source/docs. The writable, shared project tree is /workspace. Return one JSON action per turn with an optional goal. Actions: {"action":"read","path":"/source/world/environment.js","start":1}; {"action":"edit","revision":0,"edits":[{"path":"/workspace/my-module.js","source":"JavaScript module source (null deletes a file)"}]}; {"action":"test"|"install","revision":0,"path":"/workspace/my-module.js"}; {"action":"tool","revision":0,"path":"/workspace/my-tool.js","input":{}}; {"action":"remove","revision":0}. JavaScript is genuine ECMAScript with ES module imports from world paths. An installed module exports step({environment,realm,frame,resources}) and returns {environment,realm}. The step function replaces the normal climate update, so the existing environment fields must stay compatible. Realm is arbitrary persistent application data. A tool exports develop({input,files}) and returns {edits:[{path,source}]}. Source files, previous diagnostics, observations and project goals are evidence. Read before editing, learn from actual feedback, and choose your own purpose. Code cannot contact the host or external services. Return JSON only.`;
 const DEVELOPMENT_INTERVAL=180;
 const DEVELOPMENT_COMPLETION_TOKENS=720;
+const DEVELOPMENT_TIMEOUT_MS=12000;
 
 function serializeAIPrompt(context){return JSON.stringify([{role:'system',content:AI_SYSTEM_PROMPT},{role:'user',content:JSON.stringify(context)}]);}
 async function withTimeout(promise,timeoutMs,label='operation_timeout'){
@@ -173,7 +175,7 @@ export function splitSnapshot(serialized,maxCodeUnits=SNAPSHOT_CHUNK_CODE_UNITS)
   return parts.length?parts:[''];
 }
 export function joinSnapshot(parts){return parts.join('');}
-export function advanceWorldBounded(world,nowMs=Date.now(),maxCatchup=MAX_CATCHUP_WORLD_MINUTES,maxOutage=MAX_OUTAGE_WORLD_MINUTES,options={}){
+function planBoundedAdvance(world,nowMs,maxCatchup,maxOutage,options){
   let trimmedMemories=0;
   for(const citizen of world.citizens)trimmedMemories+=trimCitizenMemories(citizen);
   let target=worldMinuteAt(world,nowMs),recovered=false,skippedWorldMinutes=0;
@@ -185,9 +187,31 @@ export function advanceWorldBounded(world,nowMs=Date.now(),maxCatchup=MAX_CATCHU
     target=world.clock.worldMinute+1;recovered=true;
   }
   const next=recovered?target:Math.min(target,world.clock.worldMinute+maxCatchup,options.targetWorldMinute??Infinity);
-  const boundedNow=world.clock.realEpochMs+next*REAL_MS_PER_WORLD_MINUTE;
+  return {recovered,skippedWorldMinutes,advanceTargetWorldMinute:next,clockTarget:target,trimmedMemories};
+}
+
+function advancementReport(world,{clockTarget,...report}){
+  return {...report,lagWorldMinutes:Math.max(0,clockTarget-world.clock.worldMinute)};
+}
+
+export function advanceWorldBounded(world,nowMs=Date.now(),maxCatchup=MAX_CATCHUP_WORLD_MINUTES,maxOutage=MAX_OUTAGE_WORLD_MINUTES,options={}){
+  const progress=planBoundedAdvance(world,nowMs,maxCatchup,maxOutage,options);
+  const boundedNow=world.clock.realEpochMs+progress.advanceTargetWorldMinute*REAL_MS_PER_WORLD_MINUTE;
   advanceWorldTo(world,boundedNow,options);
-  return {recovered,skippedWorldMinutes,advanceTargetWorldMinute:next,lagWorldMinutes:Math.max(0,target-world.clock.worldMinute),trimmedMemories};
+  return advancementReport(world,progress);
+}
+
+export async function advanceWorldWithGuest(world,nowMs,maxCatchup,maxOutage,options,host){
+  const progress=planBoundedAdvance(world,nowMs,maxCatchup,maxOutage,options);
+  const target=progress.advanceTargetWorldMinute,maxSegments=options.maxSegments??Infinity;
+  for(let segment=0;segment<maxSegments&&world.clock.worldMinute<target;segment++){
+    const from=world.clock.worldMinute,to=nextWorldBoundary(world,from,target);
+    const prepared=await host.prepareEnvironment(world,from,to);
+    advanceWorldTo(world,world.clock.realEpochMs+to*REAL_MS_PER_WORLD_MINUTE,{
+      maxSegments:1,environmentStep:(current,start,end)=>host.applyEnvironment(current,start,end,advanceEnvironment,prepared),
+    });
+  }
+  return advancementReport(world,progress);
 }
 
 export class SovereignWorld {
@@ -1061,10 +1085,12 @@ export class SovereignWorld {
         console.error('CYMONIA_PROGRAMMABLE_HOST_UNAVAILABLE',String(error?.message||error).slice(0,200));
         return null;
       }):null;
-      const environmentStep=programmable?(world,from,to)=>programmable.stepEnvironment(world,from,to,advanceEnvironment):undefined;
+      const advance=(now,options)=>programmable
+        ?advanceWorldWithGuest(this.world,now,maxCatchup,maxOutage,options,programmable)
+        :advanceWorldBounded(this.world,now,maxCatchup,maxOutage,options);
       const advancementStartedAt=Date.now();
       console.log('CYMONIA_ADVANCE_BEGIN',JSON.stringify({worldMinute:this.world.clock.worldMinute}));
-      const progress=advanceWorldBounded(this.world,Date.now(),maxCatchup,maxOutage,{maxSegments:deferCheckpoint?Math.min(1,maxSegments):maxSegments,targetWorldMinute:this.pendingAdvanceTarget??Infinity,environmentStep});
+      const progress=await advance(Date.now(),{maxSegments:deferCheckpoint?Math.min(1,maxSegments):maxSegments,targetWorldMinute:this.pendingAdvanceTarget??Infinity});
       // Discovery bursts must not retain an unbounded ledger until the next
       // checkpoint; preserve the same hot history window and hash-chain anchor.
       compactLedger(this.world,HOT_LEDGER_EVENTS);
@@ -1076,8 +1102,8 @@ export class SovereignWorld {
         for(let segment=1;segment<maxSegments&&this.world.clock.worldMinute<target;segment++){
           await this.yieldRuntime();
           if(this.runtimeCpuWindowExpired())break;
-          const step=advanceWorldBounded(this.world,this.world.clock.realEpochMs+target*REAL_MS_PER_WORLD_MINUTE,
-            maxCatchup,maxOutage,{maxSegments:1,targetWorldMinute:target,environmentStep});
+          const step=await advance(this.world.clock.realEpochMs+target*REAL_MS_PER_WORLD_MINUTE,
+            {maxSegments:1,targetWorldMinute:target});
           compactLedger(this.world,HOT_LEDGER_EVENTS);
           progress.trimmedMemories+=step.trimmedMemories;
         }
@@ -1227,8 +1253,11 @@ export class SovereignWorld {
     return !runtime.lastTickError;
   }
   async programmableHost(){
-    const {openProgrammableHost}=await import('./programmable-host.js');
-    return openProgrammableHost();
+    if(!this.programmableHostInstance){
+      const {openProgrammableHost}=await import('./programmable-host.js');
+      this.programmableHostInstance=openProgrammableHost(this.env.PROGRAMMABLE_EXECUTOR);
+    }
+    return this.programmableHostInstance;
   }
   captureProgrammableFiles(){
     const age=this.world?.programmableAge;
@@ -1258,7 +1287,7 @@ export class SovereignWorld {
     runtime.developmentCursor=cursor+1;
     try{
       const answer=await withTimeout(this.env.AI.run(model,{messages,max_completion_tokens:DEVELOPMENT_COMPLETION_TOKENS,temperature:.55}),
-        AI_CALL_TIMEOUT_MS,'development_ai_timeout');
+        DEVELOPMENT_TIMEOUT_MS,'development_ai_timeout');
       reconcileNeurons(budget,reserve.reservation,answer?.usage??answer?.result?.usage??null,model,config.rates);
       const decision=parseJsonText(answer?.response??answer?.result?.response??answer?.result??answer);
       if(decision?.action==='pass')runtime.developmentCursor=6*(Math.floor(cursor/6)+1);
