@@ -71,6 +71,11 @@ async function main(){
   const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const read=async path=>{
     const response=await fetch(`https://cymonia.pages.dev/api/v2/${path}`,{signal:AbortSignal.timeout(60_000)});
+    if(response.status===503){
+      const outage=await response.json().catch(()=>null);
+      if(outage?.error==='durable_read_budget_exhausted')
+        throw Object.assign(new Error(`Cloudflare Durable Objects daily read quota exhausted until ${outage.retry_at}`),{quotaExhausted:true});
+    }
     assert.equal(response.status,200,`${path} HTTP ${response.status}`);return response.json();
   };
   let a,sa;
@@ -90,7 +95,10 @@ async function main(){
         if(ready(h)){a=h;sa=state;break;}
       }
       console.log('WAIT_SCHEDULER',JSON.stringify({minute:h.world_minute,received:h.scheduler?.last_received_real_ms??null,lag:h.lag_world_minutes}));
-    }catch(error){console.log('WAIT_SCHEDULER',String(error.message));}
+    }catch(error){
+      if(error.quotaExhausted)throw error;
+      console.log('WAIT_SCHEDULER',String(error.message));
+    }
     await pause(30_000);
   }
   assert.ok(a,'autonomous scheduler did not activate and recover within the propagation window');

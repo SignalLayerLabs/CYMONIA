@@ -86,6 +86,7 @@ const CAUSAL_RECEIPTS=64;
 const CAUSAL_OBJECTS=256;
 const CAUSAL_PROCEDURES=256;
 const HEARTBEAT_STATUS_KEY='heartbeat-status-v1';
+const VERIFIED_BACKING_KEY='knowledge-backing-proof-v1';
 
 function json(data,status=200,headers={}){
   return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
@@ -328,6 +329,12 @@ export class SovereignWorld {
   initializeSQLite(){
     this.sql.exec('CREATE TABLE IF NOT EXISTS knowledge_bins(id TEXT PRIMARY KEY,data BLOB NOT NULL) WITHOUT ROWID');
     this.sql.exec('CREATE TABLE IF NOT EXISTS knowledge_bin_slots(id INTEGER PRIMARY KEY,bin_ids TEXT NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS knowledge_bin_epoch(id INTEGER PRIMARY KEY CHECK(id=1),epoch INTEGER NOT NULL)');
+    this.sql.exec('INSERT INTO knowledge_bin_epoch(id,epoch) VALUES(1,0) ON CONFLICT(id) DO NOTHING');
+    for(const action of ['INSERT','UPDATE','DELETE']){
+      this.sql.exec(`CREATE TRIGGER IF NOT EXISTS knowledge_bin_epoch_${action.toLowerCase()} AFTER ${action} ON knowledge_bins
+        BEGIN UPDATE knowledge_bin_epoch SET epoch=epoch+1 WHERE id=1; END`);
+    }
     this.sql.exec(`CREATE TABLE IF NOT EXISTS world_state(
       id INTEGER PRIMARY KEY CHECK(id=1),
       state_json TEXT NOT NULL,
@@ -431,6 +438,30 @@ export class SovereignWorld {
     }
   }
 
+  knowledgeBackingEpoch(){
+    return this.sqlRows('SELECT epoch FROM knowledge_bin_epoch WHERE id=1')[0]?.epoch;
+  }
+  async rememberVerifiedBacking(epoch,fingerprint){
+    if(epoch===undefined)return;
+    this.verifiedBackingEpoch=epoch;
+    try{await this.ctx.storage.put(VERIFIED_BACKING_KEY,{epoch,fingerprint});}
+    catch(error){console.warn('CYMONIA_KNOWLEDGE_PROOF_SAVE_FAILED',String(error?.message||error).slice(0,200));}
+  }
+  async verifyKnowledgeBacking(archive){
+    const epoch=this.knowledgeBackingEpoch(),fingerprint=archive.backingFingerprint();
+    const proof=await this.ctx.storage.get(VERIFIED_BACKING_KEY);
+    if(epoch!==undefined&&proof?.epoch===epoch&&proof.fingerprint===fingerprint){
+      this.verifiedBackingEpoch=epoch;
+      archive.releaseRestoreAliases();
+      console.log('CYMONIA_KNOWLEDGE_BACKING_VERIFIED',JSON.stringify({reused:true,rowsRead:0}));
+      return;
+    }
+    const before=archive.sqlRowsRead;
+    await archive.verifyBacking(()=>this.yieldRuntime());
+    await this.rememberVerifiedBacking(epoch,fingerprint);
+    console.log('CYMONIA_KNOWLEDGE_BACKING_VERIFIED',JSON.stringify({reused:false,rowsRead:archive.sqlRowsRead-before}));
+  }
+
   async loadWorld(){
     const guard=this.sqlRows('SELECT world_id,highest_world_minute FROM world_clock_guard WHERE id=1 LIMIT 1')[0]||null;
     this.clockHighWaterMark=guard?Number(guard.highest_world_minute):null;
@@ -485,11 +516,11 @@ export class SovereignWorld {
             return this.yieldRuntime().then(()=>item);}
           return item;
         }});
-        await archive.verifyBacking(()=>this.yieldRuntime());
         assertMonotonicSnapshot(world,{worldId:guard?.world_id||null});
         if(meta.world_minute!==undefined&&Number(meta.world_minute)!==world.clock.worldMinute)throw new Error('sovereign_snapshot_metadata_mismatch');
         if(meta.ledger_head!==undefined&&meta.ledger_head!==world.ledgerHead)throw new Error('sovereign_snapshot_metadata_mismatch');
         assertMonotonicSnapshot(world,{highWaterMark,worldId:guard?.world_id||null});
+        await this.verifyKnowledgeBacking(archive);
         selected={world,generation:meta.generation,source:meta.source};
         this.durablePublicSnapshot=recoveredPublic;
         if(recoveredPublic?.history)this.committedHistory=recoveredPublic.history;
@@ -558,7 +589,6 @@ export class SovereignWorld {
         return this.yieldRuntime().then(()=>item);}
       return item;
     }});
-    await archive.verifyBacking(()=>this.yieldRuntime());
     assertMonotonicSnapshot(restored,{
       highWaterMark:this.clockHighWaterMark,
       worldId:this.committedStats?.worldId||null
@@ -566,6 +596,7 @@ export class SovereignWorld {
     if(Number(meta.world_minute)!==Number(restored.clock.worldMinute)||String(meta.ledger_head)!==String(restored.ledgerHead)){
       throw new Error('sovereign_committed_snapshot_metadata_mismatch');
     }
+    await this.verifyKnowledgeBacking(archive);
     this.durablePublicSnapshot=recoveredPublic;
     this.committedPublicSnapshot=null;this.committedPublicWorldMinute=null;
     if(recoveredPublic?.history)this.committedHistory=recoveredPublic.history;
@@ -748,11 +779,13 @@ export class SovereignWorld {
   }){
     const releaseResidentCaches=this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT;
     const partsPerTransaction=this.snapshotPartsPerTransaction();
+    const epoch=this.knowledgeBackingEpoch();
+    let verifiedBacking=Boolean(this.knowledgeArchive&&epoch!==undefined&&this.verifiedBackingEpoch===epoch);
     // Reserve enough headroom before staging: the exact chunk count is known
     // only after streaming, and an incomplete inactive slot still costs rows.
     const stagedBins=this.knowledgeArchive?.stagedBinCount()||0;
     if(!reserveWriteBudget(currentBudget,MAX_STAGED_SNAPSHOT_PARTS+
-      Math.ceil(MAX_STAGED_SNAPSHOT_PARTS/partsPerTransaction)+15+stagedBins*2).allowed){
+      Math.ceil(MAX_STAGED_SNAPSHOT_PARTS/partsPerTransaction)+15+stagedBins*3).allowed){
       return {persisted:false,reason:'write_budget_exhausted'};
     }
     const generation=nextSnapshotSlot(this.lastPersistedGeneration);
@@ -762,13 +795,14 @@ export class SovereignWorld {
       this.ctx.storage.transactionSync(()=>{
         const chargeDay=utcDay();
         const budget=this.readPersistenceBudget(chargeDay,currentBudget.limit);
-        const admission=reserveWriteBudget(budget,2);
+        const admission=reserveWriteBudget(budget,3);
         if(!admission.allowed)throw new Error('knowledge_staging_budget_exhausted');
-        this.sql.exec('INSERT INTO knowledge_bins(id,data) VALUES(?,?) ON CONFLICT(id) DO NOTHING',id,data);
+        this.sql.exec('INSERT INTO knowledge_bins(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',id,data);
         this.sql.exec('UPDATE persistence_budget SET day=?,rows_written=?,updated_at=? WHERE id=1',chargeDay,admission.budget.rowsWritten,Date.now());
       });
       return id;
     },()=>this.yieldRuntime());
+    if(verifiedBacking&&this.knowledgeBackingEpoch()!==epoch+stagedBins)verifiedBacking=false;
     this.knowledgeArchive?.releaseReadCaches({dropLookupIndexes:releaseResidentCaches});
     const slotBase=generation==='slot-b'?1_000_000:0;
     let chunkCount=0,stagedPartBatches=0;
@@ -822,7 +856,7 @@ export class SovereignWorld {
       ?Number([...this.sql.exec('SELECT row_count AS count FROM world_seal_inventory WHERE id=1 LIMIT 1')][0]?.count||0)
       :0;
     const sealPruneRows=due&&sealCount>=4096?1:0;
-    const rowWrites=1+estimateSnapshotRowWrites({
+    const rowWrites=1+Number(verifiedBacking)+estimateSnapshotRowWrites({
       chunkCount:0,
       sealDue:due,
       sealPruneRows,
@@ -868,15 +902,24 @@ export class SovereignWorld {
     });
     await this.ctx.storage.sync?.();
     // Publication already succeeded; optional maintenance cannot roll it back.
-    try{this.collectKnowledgeBins(day,currentBudget.limit);}
+    let collected;
+    try{collected=this.collectKnowledgeBins(day,currentBudget.limit);}
     catch(error){console.error('CYMONIA_KNOWLEDGE_GC_DEFERRED',String(error?.message||error).slice(0,200));}
+    // Staged bin bodies were hashed on creation. Collection only erased data
+    // outside both durable slots and the live archive. A new stamp can avoid
+    // re-reading that same immutable backing on the next cold wake.
+    if(verifiedBacking){
+      const currentEpoch=this.knowledgeBackingEpoch();
+      if(currentEpoch===epoch+stagedBins+collected)
+        await this.rememberVerifiedBacking(currentEpoch,this.knowledgeArchive.backingFingerprint());
+    }
 
     return {
       persisted:true,
       generation,
       chunkCount,
       committedAtRealMs:Date.now(),
-      rowWrites:rowWrites+stagedBins*2+chunkCount+stagedPartBatches,
+      rowWrites:rowWrites+stagedBins*3+chunkCount+stagedPartBatches,
       rowsWritten:this.readPersistenceBudget(day,currentBudget.limit).rowsWritten,
     };
   }
@@ -892,7 +935,7 @@ export class SovereignWorld {
     for(const {id} of candidates){
       this.knowledgeGcCursor=id;if(retained.has(id))continue;
       if(deleted>=2)break;
-      const budget=this.readPersistenceBudget(day,limit),admission=reserveWriteBudget(budget,2);
+      const budget=this.readPersistenceBudget(day,limit),admission=reserveWriteBudget(budget,3);
       if(!admission.allowed)break;
       this.ctx.storage.transactionSync(()=>{
         this.sql.exec('DELETE FROM knowledge_bins WHERE id=?',id);
@@ -908,6 +951,7 @@ export class SovereignWorld {
       this.sql.exec('INSERT INTO knowledge_bin_slots(id,bin_ids) VALUES(2,?) ON CONFLICT(id) DO UPDATE SET bin_ids=excluded.bin_ids',JSON.stringify([this.knowledgeGcCursor]));
       this.sql.exec('UPDATE persistence_budget SET day=?,rows_written=?,updated_at=? WHERE id=1',day,admission.budget.rowsWritten,Date.now());
     });
+    return deleted;
   }
 
   async refreshPublicSnapshot({clock=this.world.clock,ledgerHead=this.world.ledgerHead,capture=false}={}){
@@ -1063,7 +1107,7 @@ export class SovereignWorld {
     const pending=(this.knowledgeArchive?.backingBytes||0)+3*(this.knowledgeArchive?.dirtyCodeUnits||0);
     const bins=Math.ceil(pending/(1024*1024));
     const chunks=this.lastSnapshotChunkCount||1;
-    const rows=7+2*bins+chunks+Math.ceil(chunks/this.snapshotPartsPerTransaction())+
+    const rows=8+3*bins+chunks+Math.ceil(chunks/this.snapshotPartsPerTransaction())+
       estimateSnapshotRowWrites({chunkCount:0,sealDue:true,sealPruneRows:1});
     const minutesPerRealDay=86400000/REAL_MS_PER_WORLD_MINUTE;
     return Math.max(PERSIST_INTERVAL_WORLD_MINUTES,Math.ceil(minutesPerRealDay*rows/(SAFE_ROW_WRITE_BUDGET-2000)));
@@ -1666,6 +1710,12 @@ export default {
     if(url.pathname==='/runtime-heartbeat')return json({ok:false,error:'not_found'},404);
     const id=env.WORLD.idFromName('canonical-v2'),stub=env.WORLD.get(id),routed=new URL(request.url);
     routed.pathname=`/world${url.pathname}`;
-    return stub.fetch(new Request(routed,request));
+    try{return await stub.fetch(new Request(routed,request));}
+    catch(error){
+      if(!String(error?.message||error).includes('Exceeded allowed rows read in Durable Objects free tier'))throw error;
+      const now=Date.now(),retryAt=nextUtcDayStart(now);
+      return json({ok:false,error:'durable_read_budget_exhausted',retry_at:new Date(retryAt).toISOString()},
+        503,{'retry-after':String(Math.ceil((retryAt-now)/1000))});
+    }
   }
 };
