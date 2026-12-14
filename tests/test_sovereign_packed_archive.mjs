@@ -5,6 +5,7 @@ import {sqliteStorage,wake} from './helpers/sovereign-sqlite.mjs';
 import {encodeWorldSnapshotParts,decodeWorldSnapshot} from '../worker/src/persistence.js';
 import {archiveDigest} from '../worker/src/archive-digest.js';
 import {knowledgeStorage} from '../world/knowledge-storage.js';
+import worker from '../worker/src/index.js';
 
 const entries=n=>Array.from({length:n},(_,i)=>({concept:`packed:${i}`,confidence:.7,active:true,
  provenance:[{kind:'observation',eventId:`private:${i}`,evidence:{entityId:`object:${i}`,text:createHash('sha256').update(String(i)).digest('hex')}}]}));
@@ -108,6 +109,38 @@ test('missing or corrupted canonical archive bins fail closed at the clock guard
   await assert.rejects(wake(storage),/sovereign_world_snapshot_unavailable_below_clock_guard/);
   assert.equal(storage.sql.exec('SELECT highest_world_minute FROM world_clock_guard')[0].highest_world_minute,minute);
  }
+});
+
+test('cold recovery reuses proof of unchanged bins and rechecks bins after a storage mutation',async t=>{
+ const storage=sqliteStorage();t.after(()=>storage.db.close());
+ const {instance}=await wake(storage);
+ instance.world.citizens[0].knowledge=entries(1800);
+ await instance.persist({forceSeal:true});
+ const {instance:first}=await wake(storage);
+ assert.ok(first.knowledgeArchive.sqlRowsRead>0,'unverified durable bins need a full integrity scan');
+ const {instance:second}=await wake(storage);
+ assert.equal(second.knowledgeArchive.sqlRowsRead,0,'a matching proof skips repeated bin body reads');
+ assert.equal(second.world.citizens[0].knowledge[0].provenance[0].eventId,'private:0');
+ second.world.citizens[0].knowledge[0].confidence=.91;
+ await second.persist({forceSeal:true});
+ const {instance:third}=await wake(storage);
+ assert.equal(third.knowledgeArchive.sqlRowsRead,0,'known-good staged bins can seed the next proof');
+ assert.equal(third.world.citizens[0].knowledge[0].confidence,.91);
+ const retained=JSON.parse(storage.sql.exec('SELECT bin_ids FROM knowledge_bin_slots WHERE id=?',
+   third.lastPersistedGeneration==='slot-b'?1:0)[0].bin_ids);
+ storage.sql.exec('DELETE FROM knowledge_bins WHERE id=?',retained[0]);
+ await assert.rejects(wake(storage),/sovereign_world_snapshot_unavailable_below_clock_guard/);
+});
+
+test('exhausted Cloudflare read quota reports the next UTC reset',async t=>{
+ t.mock.method(Date,'now',()=>Date.parse('2026-12-14T07:00:00Z'));
+ const env={WORLD:{idFromName:()=>1,get:()=>({fetch:async()=>{
+   throw new Error('Exceeded allowed rows read in Durable Objects free tier.');
+ }})}};
+ const response=await worker.fetch(new Request('https://cymonia.invalid/health'),env);
+ assert.equal(response.status,503);
+ assert.equal(response.headers.get('retry-after'),String(17*60*60));
+ assert.deepEqual(await response.json(),{ok:false,error:'durable_read_budget_exhausted',retry_at:'2026-12-15T00:00:00.000Z'});
 });
 
 test('failed publication keeps staged writes charged and old canonical data intact',async t=>{

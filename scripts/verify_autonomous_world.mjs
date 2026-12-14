@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 
+function ranWorldKernel(world){
+  const rule=world.programmableAge?.installation;
+  return rule?.scope==='world'&&rule.replacesSimulation===true&&!rule.fault&&
+    Number.isSafeInteger(rule.lastExecutionWorldMinute)&&rule.applied>0;
+}
+
+export function hasObservableSimulation(world){
+  return Array.isArray(world?.citizens)&&(world.citizens.some(c=>c.alive&&c.currentAction)||ranWorldKernel(world));
+}
+
 export function verifyAutonomousSamples(a,b,sa,sb,nowMs,{minAdvanceMinutes=120,quietEndedRealMs=nowMs}={}){
   assert.ok(a.ok&&b.ok,'canonical health unavailable');
   assert.equal(a.world_id,b.world_id,'canonical world identity changed');
@@ -17,6 +27,10 @@ export function verifyAutonomousSamples(a,b,sa,sb,nowMs,{minAdvanceMinutes=120,q
   const received=b.scheduler?.last_received_real_ms;
   assert.ok(Number.isFinite(received)&&received<=nowMs&&nowMs-received<60_000,'autonomous scheduler is missing or stale');
   assert.ok(sb.clock.worldMinute>sa.clock.worldMinute,'public state did not advance');
+  const rule=sb.programmableAge?.installation;
+  if(ranWorldKernel(sb)&&rule.lastExecutionWorldMinute>sa.clock.worldMinute&&rule.lastExecutionWorldMinute<=sb.clock.worldMinute)
+    return {worldId:b.world_id,from:a.world_minute,to:b.world_minute,advancedMinutes,lag:b.lag_world_minutes,
+      citizens:sb.citizens.length,guestExecutionWorldMinute:rule.lastExecutionWorldMinute};
   const old=new Map(sa.citizens.map(c=>[c.id,c])),current=new Map(sb.citizens.map(c=>[c.id,c]));
   assert.ok(old.size>0,'canonical citizens unavailable');
   for(const id of old.keys())assert.ok(current.has(id),'existing citizen disappeared');
@@ -57,6 +71,11 @@ async function main(){
   const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const read=async path=>{
     const response=await fetch(`https://cymonia.pages.dev/api/v2/${path}`,{signal:AbortSignal.timeout(60_000)});
+    if(response.status===503){
+      const outage=await response.json().catch(()=>null);
+      if(outage?.error==='durable_read_budget_exhausted')
+        throw Object.assign(new Error(`Cloudflare Durable Objects daily read quota exhausted until ${outage.retry_at}`),{quotaExhausted:true});
+    }
     assert.equal(response.status,200,`${path} HTTP ${response.status}`);return response.json();
   };
   let a,sa;
@@ -76,7 +95,10 @@ async function main(){
         if(ready(h)){a=h;sa=state;break;}
       }
       console.log('WAIT_SCHEDULER',JSON.stringify({minute:h.world_minute,received:h.scheduler?.last_received_real_ms??null,lag:h.lag_world_minutes}));
-    }catch(error){console.log('WAIT_SCHEDULER',String(error.message));}
+    }catch(error){
+      if(error.quotaExhausted)throw error;
+      console.log('WAIT_SCHEDULER',String(error.message));
+    }
     await pause(30_000);
   }
   assert.ok(a,'autonomous scheduler did not activate and recover within the propagation window');

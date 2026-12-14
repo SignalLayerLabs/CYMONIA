@@ -15,6 +15,7 @@
 /* GPU world renderer: PixiJS owns the visual world; Canvas remains a semantic/fallback overlay. */
 .gpu-world-canvas,#gpuCanvas{position:absolute!important;inset:0;width:100%!important;height:100%!important;z-index:0;display:block;pointer-events:none;image-rendering:auto}
 #worldCanvas{position:absolute;inset:0;z-index:1;background:transparent}
+#worldPresentation{position:absolute;inset:0;z-index:2;width:100%;height:100%;object-fit:contain;pointer-events:none;image-rendering:pixelated}
 .game-topbar,.activity-rail,.inspector,.mini-map-shell,.game-dock,.game-window,.control-hints,.truth-badge,.toast-layer,.world-loader{z-index:10}
 
 /* Canonical action visual language */

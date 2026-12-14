@@ -2,7 +2,7 @@ import {appendEvent} from './ledger.js';
 
 const WORKSPACE_BYTES=1024*1024;
 const FILE_BYTES=48*1024;
-const utf8=new TextEncoder();
+const encode=value=>new TextEncoder().encode(value);
 const own=(record,key)=>Object.hasOwn(record,key);
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const boundedText=(value,limit)=>typeof value==='string'?value.trim().slice(0,limit):'';
@@ -35,7 +35,7 @@ export async function writeWorldFiles(world,citizen,expected,edits,authoring='ed
   if(age.revision!==expected)throw new Error('Workspace changed. Read the current revision and rebase the edit.');
   if(!Array.isArray(edits)||!edits.length)throw new Error('No file changes');
   const files={...age.files},sources={...age.sources},changes=[];
-  let sourceBytes=Object.values(sources).reduce((sum,source)=>sum+utf8.encode(source).length,0);
+  let sourceBytes=Object.values(sources).reduce((sum,source)=>sum+encode(source).length,0);
   for(const edit of edits){
     const path=filePath(edit?.path),previous=files[path]??null;
     let hash=null;
@@ -44,7 +44,7 @@ export async function writeWorldFiles(world,citizen,expected,edits,authoring='ed
       delete files[path];
     }else{
       if(typeof edit.source!=='string')throw new Error('File source must be a string');
-      const bytes=utf8.encode(edit.source);
+      const bytes=encode(edit.source);
       if(bytes.length>FILE_BYTES)throw new Error('File exceeds the checkpoint transfer budget');
       hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
       if(!own(sources,hash)){sources[hash]=edit.source;sourceBytes+=bytes.length;}
@@ -54,7 +54,7 @@ export async function writeWorldFiles(world,citizen,expected,edits,authoring='ed
   }
   if(!changes.length)throw new Error('No file changes');
   const version={revision:expected+1,parent:expected,authorId:citizen.id,worldMinute:world.clock.worldMinute,changes,authoring};
-  if(Object.keys(files).length>256||sourceBytes+utf8.encode(JSON.stringify([...age.versions,version])).length>WORKSPACE_BYTES)
+  if(Object.keys(files).length>256||sourceBytes+encode(JSON.stringify([...age.versions,version])).length>WORKSPACE_BYTES)
     throw new Error('Workspace history exceeds its reserved checkpoint storage');
   // A digest is asynchronous. Check again before publishing the replacement.
   if(age.revision!==expected)throw new Error('Workspace changed. Read the current revision and rebase the edit.');
@@ -83,7 +83,7 @@ export function recordWorldRelease(world,citizen,type,detail){
   const age=world.programmableAge;
   const releases=age.releases??=[];
   const release={type,actorId:citizen.id,worldMinute:world.clock.worldMinute,...detail};
-  if(utf8.encode(JSON.stringify([...releases,release])).length>WORKSPACE_BYTES)
+  if(encode(JSON.stringify([...releases,release])).length>WORKSPACE_BYTES)
     throw new Error('Release history exceeds its reserved checkpoint storage');
   releases.push(release);
   const event=recordDevelopment(world,citizen,type,detail);
@@ -97,7 +97,8 @@ export function publicProgrammableAge(world){
   const installation=age.installation;
   return {discovered:age.discovered,revision:age.revision,installation:installation?{
     path:installation.path,revision:installation.revision,actorId:installation.actorId,worldMinute:installation.worldMinute,
-    applied:installation.applied||0,changes:installation.changes||[],fault:installation.fault||null,
+    scope:installation.scope||'environment',applied:installation.applied||0,changes:installation.changes||[],fault:installation.fault||null,
+    lastExecutionWorldMinute:installation.lastExecutionWorldMinute??null,replacesSimulation:installation.replacesSimulation===true,
   }:null,
   projects:Object.values(age.projects).sort((a,b)=>b.worldMinute-a.worldMinute).slice(0,24).map(p=>({
     actorId:p.actorId,goal:p.goal,worldMinute:p.worldMinute,feedback:p.feedback

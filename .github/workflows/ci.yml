@@ -102,7 +102,10 @@ jobs:
       - name: Wait for canonical heartbeat after publishing the Observer
         run: |
           for i in $(seq 1 20); do
-            curl --max-time 60 -fsS https://cymonia.pages.dev/api/v2/health -o /tmp/cymonia-post-worker-health.json 2>/dev/null || true
+            curl --max-time 60 -sS https://cymonia.pages.dev/api/v2/health -o /tmp/cymonia-post-worker-health.json 2>/dev/null || true
+            if node -e "const fs=require('fs');try{const h=JSON.parse(fs.readFileSync('/tmp/cymonia-post-worker-health.json'));if(h.error==='durable_read_budget_exhausted'){console.error('Cloudflare Durable Objects daily read quota exhausted until '+h.retry_at);process.exit(0)}}catch{}process.exit(1)"; then
+              exit 1
+            fi
             node -e "const fs=require('fs');try{const h=JSON.parse(fs.readFileSync('/tmp/cymonia-post-worker-health.json'));process.exit(h.ok&&h.service==='cymonia-sovereign-world'&&Number.isFinite(h.world_minute)?0:1)}catch{process.exit(1)}" && break
             sleep 2
           done
@@ -115,7 +118,7 @@ jobs:
             rm -f /tmp/cymonia-health-a.json /tmp/cymonia-state-a.json
             curl --max-time 60 -fsS -o /tmp/cymonia-health-a.json https://cymonia.pages.dev/api/v2/health 2>/dev/null || true
             curl --compressed --max-time 60 -fsS -o /tmp/cymonia-state-a.json https://cymonia.pages.dev/api/v2/state 2>/dev/null || true
-            node -e "const fs=require('fs');try{const h=JSON.parse(fs.readFileSync('/tmp/cymonia-health-a.json'));const x=JSON.parse(fs.readFileSync('/tmp/cymonia-state-a.json'));process.exit(h.ok&&h.service==='cymonia-sovereign-world'&&Number.isFinite(h.world_minute)&&h.persisted_generation&&x.ok&&x.world?.version===2&&x.world.citizens?.length>0&&x.world.citizens.some(c=>c.alive&&c.currentAction)?0:1)}catch{process.exit(1)}" && break
+            node --input-type=module -e "import fs from 'node:fs'; import {hasObservableSimulation} from './scripts/verify_autonomous_world.mjs'; try{const h=JSON.parse(fs.readFileSync('/tmp/cymonia-health-a.json'));const x=JSON.parse(fs.readFileSync('/tmp/cymonia-state-a.json'));process.exit(h.ok&&h.service==='cymonia-sovereign-world'&&Number.isFinite(h.world_minute)&&h.persisted_generation&&x.ok&&x.world?.version===2&&hasObservableSimulation(x.world)?0:1)}catch{process.exit(1)}" && break
             sleep 2
           done
           test -s /tmp/cymonia-health-a.json
@@ -159,8 +162,9 @@ jobs:
           curl --compressed --max-time 60 -fsS -o /tmp/cymonia-observer-state-a.json https://cymonia.pages.dev/api/v2/state
           sleep 10
           curl --compressed --max-time 60 -fsS -o /tmp/cymonia-observer-state-b.json https://cymonia.pages.dev/api/v2/state
-          node <<'NODE'
-          const fs=require('fs');
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import {hasObservableSimulation} from './scripts/verify_autonomous_world.mjs';
           const a=JSON.parse(fs.readFileSync('/tmp/cymonia-observer-state-a.json'));
           const b=JSON.parse(fs.readFileSync('/tmp/cymonia-observer-state-b.json'));
           if(!a.ok||!b.ok)throw new Error('observer canonical state unavailable');
@@ -169,6 +173,6 @@ jobs:
           const am=Number(a.world?.clock?.worldMinute),bm=Number(b.world?.clock?.worldMinute);
           if(!Number.isSafeInteger(am)||!Number.isSafeInteger(bm))throw new Error('observer world minute invalid');
           if(bm<am)throw new Error(`observer clock regressed ${am} -> ${bm}`);
-          if(!Array.isArray(b.world?.citizens)||!b.world.citizens.some(c=>c.alive&&c.currentAction))throw new Error('observer canonical citizens unavailable');
+          if(!hasObservableSimulation(b.world))throw new Error('observer canonical simulation unavailable');
           console.log(`PASS: production Observer polling is canonical and monotonic (${am} -> ${bm})`);
           NODE

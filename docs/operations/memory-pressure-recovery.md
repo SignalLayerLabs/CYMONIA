@@ -168,3 +168,9 @@ The index backfill and inventory initialization are reserved and charged before
 staging. If the old daily budget is exhausted, read recovery remains available
 and migration retries on a later checkpoint after the UTC reset. The health
 field `seal_read_index_ready` distinguishes this remaining migration condition.
+
+## Immutable backing proof
+
+A verified knowledge archive records its referenced bin IDs and sizes as a fingerprint. The proof also carries a SQLite epoch that advances when bin data is inserted, changed, or erased. A cold restart with the same fingerprint and epoch can skip reading every bin body. A change to either value triggers full verification. Individual bin loads still check the recorded size and content digest.
+
+Successful checkpoints renew the proof after staging hashed data and collecting bins outside both retained generations. A bin deletion or overwrite outside that sequence invalidates the previous proof. A quota-exhausted world returns HTTP 503 with the next UTC reset time. The platform enforces the current day's quota until that reset.

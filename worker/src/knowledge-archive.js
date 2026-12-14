@@ -247,9 +247,16 @@ export class KnowledgeArchive {
       batchBytes+=size;
     }
     if(batch.length)await verifyBatch();
+    this.releaseRestoreAliases();
+  }
+  releaseRestoreAliases(){
     // The duplicate concept columns only check aliasing during cold restore.
     // Keep the canonical citizen columns and the verified immutable page data.
     for(const page of this.pages.values())if(page.concepts)page.concepts=null;
+  }
+  backingFingerprint(){
+    const bins=this.referencedBins().sort().map(id=>[id,this.bins.get(id)?.size]);
+    return archiveDigest(encoder.encode(JSON.stringify(bins)));
   }
   referencedBins(){return [...new Set([...this.pages.values()].filter(p=>p.binId!=null).map(p=>p.binId))];}
   stagedBinCount(){

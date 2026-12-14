@@ -1,6 +1,7 @@
 import {executeGuest,guestPath} from './guest-javascript.js';
 import {hash32} from '../../world/rng.js';
 import {renewNaturalResources} from '../../world/environment.js';
+import {applyWorldEdits,normalizeWorldReads,normalizeWorldResult,readWorldPages} from '../../world/world-kernel.js';
 import {
   discoverProgramming,recordDevelopment,recordWorldRelease,updateDevelopmentGoal,validateRealmResult,worldFile,writeWorldFiles,
 } from '../../world/programmable-age.js';
@@ -17,6 +18,15 @@ function frameInput(world,from,to){
 
 function feedback(project,value){
   project.feedback=String(value).slice(0,FEEDBACK_LIMIT);
+}
+
+function worldInput(world,from,to,reads){
+  return {
+    frame:{from,to,delta:to-from,seed:world.seed},
+    realm:world.programmableAge.realm,
+    revision:world.programmableAge.revision,
+    views:readWorldPages(world,reads),
+  };
 }
 
 export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispatch=null}={}){
@@ -57,7 +67,8 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
         const lines=worldFile(age,sourceFiles,path)?.split('\n')||[];
         return {path,start,lineCount:lines.length,text:lines.slice(start-1,start+17).join('\n').slice(0,3000)};
       })}:null,
-      installation:age?.installation?{path:age.installation.path,revision:age.installation.revision,fault:age.installation.fault||null}:null,
+      installation:age?.installation?{path:age.installation.path,revision:age.installation.revision,
+        scope:age.installation.scope||'environment',fault:age.installation.fault||null}:null,
       projects:Object.values(age?.projects||{}).slice(-8).map(({actorId,goal})=>({actorId,goal})),
       workspace:Object.keys(age?.files||{}).slice(0,80),
       sourceTree:Object.keys(sourceFiles),
@@ -98,18 +109,25 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
           path=guestPath(decision.path);
           if(decision.revision!==age.revision)throw new Error('Test the current workspace revision');
           if(!path.startsWith('/workspace/')||!Object.hasOwn(age.files,path))throw new Error('Choose a module in the workspace');
-          const input=frameInput(world,world.clock.worldMinute,world.clock.worldMinute+1);
+          const scope=decision.scope??'environment';
+          if(!['world','environment'].includes(scope))throw new Error('Choose world or environment scope');
+          const from=world.clock.worldMinute,to=from+1;
+          const reads=scope==='world'?normalizeWorldReads(decision.reads??[{path:[]}]):undefined;
+          const input=scope==='world'?worldInput(world,from,to,reads):frameInput(world,from,to);
           const sourceImports={},installedFiles=age.files,revision=age.revision;
-          const result=validateRealmResult(input,await run(world,path,'step',input,installedFiles,sourceFiles,sourceImports));
+          const value=await run(world,path,scope==='world'?'stepWorld':'step',input,installedFiles,sourceFiles,sourceImports);
           if(age.revision!==revision)throw new Error('Workspace changed during the test');
-          recordDevelopment(world,actor,'SOFTWARE_TEST_PASSED',{path,revision:age.revision});
+          const result=scope==='world'?normalizeWorldResult(value):validateRealmResult(input,value);
+          const tested=scope==='world'?applyWorldEdits(world,result.edits,{preview:true}).length:null;
+          recordDevelopment(world,actor,'SOFTWARE_TEST_PASSED',{path,revision:age.revision,component:scope});
           if(decision.action==='install'){
-            // Pin every import to this revision. Later edits become live only on installation.
-            const release=recordWorldRelease(world,actor,'WORLD_RULE_INSTALLED',{path,revision:age.revision,component:'environment'});
+            const release=recordWorldRelease(world,actor,'WORLD_RULE_INSTALLED',{path,revision:age.revision,component:scope});
             age.installation={path,revision:age.revision,files:{...age.files},actorId:actor.id,worldMinute:world.clock.worldMinute,
-              releaseId:release.eventId,sourceRevision,sourceImports,applied:0,changes:[],fault:null};
+              releaseId:release.eventId,sourceRevision,sourceImports,scope,reads,applied:0,changes:[],fault:null};
           }
-          feedback(project,`Test passed at revision ${age.revision}. Environment temperature ${result.environment.temperatureC}.`);
+          feedback(project,scope==='world'
+            ?`World test passed at revision ${age.revision}. ${tested} edits accepted in the trial frame.`
+            :`Test passed at revision ${age.revision}. Environment temperature ${result.environment.temperatureC}.`);
           break;
         }
         case 'tool': {
@@ -127,10 +145,10 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
         case 'remove': {
           if(decision.revision!==age.revision)throw new Error('Use the current revision');
           if(!age.installation)throw new Error('No rule is installed');
-          recordWorldRelease(world,actor,'WORLD_RULE_REMOVED',{component:'environment',revision:age.revision,
+          recordWorldRelease(world,actor,'WORLD_RULE_REMOVED',{component:age.installation.scope||'environment',revision:age.revision,
             previousReleaseId:age.installation.releaseId??null});
           age.installation=null;
-          feedback(project,'Default environment rule restored');
+          feedback(project,'Default simulation restored');
           break;
         }
         default: throw new Error('Unknown development tool');
@@ -146,60 +164,99 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     return true;
   }
 
-  function prepareEnvironment(world,from,to){
+  function prepareRule(world,from,to,scope){
     const age=world.programmableAge,installation=age?.installation;
     if(!installation||installation.fault)return null;
-    const input=frameInput(world,from,to);
     const mount=installation.sourceRevision===sourceRevision?sourceFiles:installation.sourceImports||{};
     const sourceImports=mount===sourceFiles?{...installation.sourceImports}:null;
-    const read=value=>{
-      try{return {input,result:validateRealmResult(input,value),sourceImports};}
-      catch(error){return {error};}
-    };
     try{
-      const value=run(world,installation.path,'step',input,installation.files,mount,sourceImports);
+      const input=scope==='world'?worldInput(world,from,to,installation.reads||[]):frameInput(world,from,to);
+      const read=value=>{
+        try{return {input,result:scope==='world'?normalizeWorldResult(value):validateRealmResult(input,value),sourceImports};}
+        catch(error){return {error};}
+      };
+      const value=run(world,installation.path,scope==='world'?'stepWorld':'step',input,installation.files,mount,sourceImports);
       return dispatch?value.then(read,error=>({error})):read(value);
     }catch(error){return {error};}
+  }
+
+  function recordFault(world,installation,to,error){
+    if(error.transient){
+      console.error('CYMONIA_PROGRAMMABLE_EXECUTOR_UNAVAILABLE',error.message);
+      return;
+    }
+    const age=world.programmableAge;
+    installation.fault=String(error.message).slice(0,FEEDBACK_LIMIT);
+    const release=age.releases?.find(item=>item.eventId===installation.releaseId);
+    if(release){release.fault=installation.fault;release.faultWorldMinute=to;}
+    const project=age.projects[installation.actorId];
+    if(project)feedback(project,installation.fault);
+    recordDevelopment(world,{id:installation.actorId},'WORLD_RULE_FAULT',{path:installation.path,
+      revision:installation.revision,message:installation.fault});
+  }
+
+  function recordExecution(world,installation,from,to,changed){
+    const first=installation.applied++===0;
+    installation.lastExecutionWorldMinute=to;
+    if(!first)return;
+    installation.changes=changed;
+    const release=world.programmableAge.releases?.find(item=>item.eventId===installation.releaseId);
+    if(release){release.firstExecutionWorldMinute=to;release.changes=changed;}
+    recordDevelopment(world,{id:installation.actorId},'WORLD_RULE_EXECUTED',{path:installation.path,
+      revision:installation.revision,from,to,changes:changed,component:installation.scope||'environment'});
+  }
+
+  function prepareEnvironment(world,from,to){return prepareRule(world,from,to,'environment');}
+  function prepareWorld(world,from,to){return prepareRule(world,from,to,'world');}
+
+  async function applyWorld(world,from,to,prepared){
+    if(!prepared)return false;
+    const age=world.programmableAge,installation=age.installation;
+    if(prepared.error){recordFault(world,installation,to,prepared.error);return false;}
+    const {result,sourceImports}=prepared;
+    let changes;
+    try{changes=applyWorldEdits(world,result.edits);}
+    catch(error){recordFault(world,installation,to,error);return false;}
+    if(sourceImports)installation.sourceImports=sourceImports;
+    if(result.reads)installation.reads=result.reads;
+    if(result.realm!==undefined)age.realm=result.realm;
+    installation.replacesSimulation=!result.baseline;
+    if(!result.baseline)world.clock.worldMinute=to;
+    recordExecution(world,installation,from,to,changes);
+    if(result.software){
+      const {revision,edits,install}=result.software,actor={id:installation.actorId};
+      try{
+        const version=await writeWorldFiles(world,actor,revision,edits,installation.path);
+        if(install)await turn(world,actor,{action:'install',scope:'world',revision:version.revision,
+          path:install.path,reads:install.reads});
+      }catch(error){
+        recordDevelopment(world,actor,'SOFTWARE_FAILED',{action:'publish',path:installation.path,
+          message:String(error.message).slice(0,FEEDBACK_LIMIT)});
+      }
+    }
+    return !result.baseline;
   }
 
   function applyEnvironment(world,from,to,baseline,prepared){
     if(!prepared){baseline(world,from,to);return;}
     const age=world.programmableAge,installation=age.installation;
     if(prepared.error){
-      if(prepared.error.transient){
-        console.error('CYMONIA_PROGRAMMABLE_EXECUTOR_UNAVAILABLE',prepared.error.message);
-      }else{
-        installation.fault=String(prepared.error.message).slice(0,FEEDBACK_LIMIT);
-        const release=age.releases?.find(item=>item.eventId===installation.releaseId);
-        if(release){release.fault=installation.fault;release.faultWorldMinute=to;}
-        const project=age.projects[installation.actorId];
-        if(project)feedback(project,installation.fault);
-        recordDevelopment(world,{id:installation.actorId},'WORLD_RULE_FAULT',{path:installation.path,
-          revision:installation.revision,message:installation.fault});
-      }
+      recordFault(world,installation,to,prepared.error);
       baseline(world,from,to);
       return;
     }
     const {input,result,sourceImports}=prepared;
     if(sourceImports)installation.sourceImports=sourceImports;
-    const first=installation.applied===0;
-    const changes=first?Object.keys(result.environment).filter(key=>
+    const changes=installation.applied===0?Object.keys(result.environment).filter(key=>
       JSON.stringify(result.environment[key])!==JSON.stringify(input.environment[key])):null;
     world.environment=result.environment;age.realm=result.realm;
     renewNaturalResources(world,from,to);
-    installation.applied++;
-    if(first){
-      installation.changes=changes;
-      const release=age.releases?.find(item=>item.eventId===installation.releaseId);
-      if(release){release.firstExecutionWorldMinute=to;release.changes=changes;}
-      recordDevelopment(world,{id:installation.actorId},'WORLD_RULE_EXECUTED',{path:installation.path,
-        revision:installation.revision,from,to,changes});
-    }
+    recordExecution(world,installation,from,to,changes);
   }
 
   function stepEnvironment(world,from,to,baseline){
     return applyEnvironment(world,from,to,baseline,prepareEnvironment(world,from,to));
   }
 
-  return {discover,context,turn,stepEnvironment,prepareEnvironment,applyEnvironment};
+  return {discover,context,turn,stepEnvironment,prepareEnvironment,applyEnvironment,prepareWorld,applyWorld};
 }

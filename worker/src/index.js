@@ -86,6 +86,7 @@ const CAUSAL_RECEIPTS=64;
 const CAUSAL_OBJECTS=256;
 const CAUSAL_PROCEDURES=256;
 const HEARTBEAT_STATUS_KEY='heartbeat-status-v1';
+const VERIFIED_BACKING_KEY='knowledge-backing-proof-v1';
 
 function json(data,status=200,headers={}){
   return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
@@ -155,7 +156,7 @@ async function askAI(env,context){
   const usage=out?.usage??out?.result?.usage??out?.result?.response?.usage??null;
   return {strategy:sanitizeAIStrategy(parseJsonText(text)),usage};
 }
-const DEVELOPMENT_PROMPT=`You are a citizen of CYMONIA. Decide for yourself whether to investigate digital programming. Return JSON with action "pass" if you have no reason to work. Otherwise choose an original goal from your own interests and observations. Begin by reading a real source file with your goal. A world filesystem contains the actual JavaScript source under /source/world and documentation under /source/docs. The writable, shared project tree is /workspace. Return one JSON action per turn with an optional goal. Actions: {"action":"read","path":"/source/world/environment.js","start":1}; {"action":"edit","revision":0,"edits":[{"path":"/workspace/my-module.js","source":"JavaScript module source (null deletes a file)"}]}; {"action":"test"|"install","revision":0,"path":"/workspace/my-module.js"}; {"action":"tool","revision":0,"path":"/workspace/my-tool.js","input":{}}; {"action":"remove","revision":0}. JavaScript is genuine ECMAScript with ES module imports from world paths. An installed module exports step({environment,realm,frame,resources}) and returns {environment,realm}. The step function replaces the normal climate update, so the existing environment fields must stay compatible. Realm is arbitrary persistent application data. A tool exports develop({input,files}) and returns {edits:[{path,source}]}. Source files, previous diagnostics, observations and project goals are evidence. Read before editing, learn from actual feedback, and choose your own purpose. Code cannot contact the host or external services. Return JSON only.`;
+const DEVELOPMENT_PROMPT=`You are a citizen of CYMONIA. Decide for yourself whether to investigate digital programming. Return JSON with action "pass" if you have no reason to work. Otherwise choose an original goal from your own interests and observations. Begin by reading a real source file with your goal. A world filesystem contains the actual JavaScript source under /source/world and documentation under /source/docs. The writable, shared project tree is /workspace. Return one JSON action per turn with an optional goal. Actions: {"action":"read","path":"/source/world/environment.js","start":1}; {"action":"edit","revision":0,"edits":[{"path":"/workspace/my-module.js","source":"JavaScript module source (null deletes a file)"}]}; {"action":"test"|"install","revision":0,"path":"/workspace/my-module.js"}; {"action":"tool","revision":0,"path":"/workspace/my-tool.js","input":{}}; {"action":"remove","revision":0}. JavaScript is genuine ECMAScript with ES module imports from world paths. For whole-world programming, test or install with "scope":"world" and optional "reads":[{"path":["citizens",0,"body"]}]. Export stepWorld({frame,views,realm}) and return {baseline:false,edits:[{path:["citizens",0,"body","health"],value:95}],reads,realm}. The example shows data syntax only. A path can address any simulation subsystem or a new concept. Set baseline to false to replace default simulation or true to apply edits before it. Each view is a bounded page, and the next frame uses the returned reads. Read /source/docs/architecture/programmable-age.md for the contract. Older climate modules export step and use "scope":"environment". A tool exports develop({input,files}) and returns {edits:[{path,source}]}. Source files, previous diagnostics, observations and project goals are evidence. Read before editing, learn from actual feedback, and choose your own purpose. Code cannot contact the host or external services. Return JSON only.`;
 const DEVELOPMENT_INTERVAL=180;
 const DEVELOPMENT_COMPLETION_TOKENS=720;
 const DEVELOPMENT_TIMEOUT_MS=12000;
@@ -205,6 +206,15 @@ export function advanceWorldBounded(world,nowMs=Date.now(),maxCatchup=MAX_CATCHU
 export async function advanceWorldWithGuest(world,nowMs,maxCatchup,maxOutage,options,host){
   const progress=planBoundedAdvance(world,nowMs,maxCatchup,maxOutage,options);
   const target=progress.advanceTargetWorldMinute,maxSegments=options.maxSegments??Infinity;
+  if(world.programmableAge?.installation?.scope==='world'){
+    const from=world.clock.worldMinute;
+    if(from<target&&maxSegments>0){
+      const prepared=await host.prepareWorld(world,from,target);
+      if(!await host.applyWorld(world,from,target,prepared))
+        advanceWorldTo(world,world.clock.realEpochMs+target*REAL_MS_PER_WORLD_MINUTE,{maxSegments});
+    }
+    return advancementReport(world,progress);
+  }
   for(let segment=0;segment<maxSegments&&world.clock.worldMinute<target;segment++){
     const from=world.clock.worldMinute,to=nextWorldBoundary(world,from,target);
     const prepared=await host.prepareEnvironment(world,from,to);
@@ -319,6 +329,12 @@ export class SovereignWorld {
   initializeSQLite(){
     this.sql.exec('CREATE TABLE IF NOT EXISTS knowledge_bins(id TEXT PRIMARY KEY,data BLOB NOT NULL) WITHOUT ROWID');
     this.sql.exec('CREATE TABLE IF NOT EXISTS knowledge_bin_slots(id INTEGER PRIMARY KEY,bin_ids TEXT NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS knowledge_bin_epoch(id INTEGER PRIMARY KEY CHECK(id=1),epoch INTEGER NOT NULL)');
+    this.sql.exec('INSERT INTO knowledge_bin_epoch(id,epoch) VALUES(1,0) ON CONFLICT(id) DO NOTHING');
+    for(const action of ['INSERT','UPDATE','DELETE']){
+      this.sql.exec(`CREATE TRIGGER IF NOT EXISTS knowledge_bin_epoch_${action.toLowerCase()} AFTER ${action} ON knowledge_bins
+        BEGIN UPDATE knowledge_bin_epoch SET epoch=epoch+1 WHERE id=1; END`);
+    }
     this.sql.exec(`CREATE TABLE IF NOT EXISTS world_state(
       id INTEGER PRIMARY KEY CHECK(id=1),
       state_json TEXT NOT NULL,
@@ -422,6 +438,30 @@ export class SovereignWorld {
     }
   }
 
+  knowledgeBackingEpoch(){
+    return this.sqlRows('SELECT epoch FROM knowledge_bin_epoch WHERE id=1')[0]?.epoch;
+  }
+  async rememberVerifiedBacking(epoch,fingerprint){
+    if(epoch===undefined)return;
+    this.verifiedBackingEpoch=epoch;
+    try{await this.ctx.storage.put(VERIFIED_BACKING_KEY,{epoch,fingerprint});}
+    catch(error){console.warn('CYMONIA_KNOWLEDGE_PROOF_SAVE_FAILED',String(error?.message||error).slice(0,200));}
+  }
+  async verifyKnowledgeBacking(archive){
+    const epoch=this.knowledgeBackingEpoch(),fingerprint=archive.backingFingerprint();
+    const proof=await this.ctx.storage.get(VERIFIED_BACKING_KEY);
+    if(epoch!==undefined&&proof?.epoch===epoch&&proof.fingerprint===fingerprint){
+      this.verifiedBackingEpoch=epoch;
+      archive.releaseRestoreAliases();
+      console.log('CYMONIA_KNOWLEDGE_BACKING_VERIFIED',JSON.stringify({reused:true,rowsRead:0}));
+      return;
+    }
+    const before=archive.sqlRowsRead;
+    await archive.verifyBacking(()=>this.yieldRuntime());
+    await this.rememberVerifiedBacking(epoch,fingerprint);
+    console.log('CYMONIA_KNOWLEDGE_BACKING_VERIFIED',JSON.stringify({reused:false,rowsRead:archive.sqlRowsRead-before}));
+  }
+
   async loadWorld(){
     const guard=this.sqlRows('SELECT world_id,highest_world_minute FROM world_clock_guard WHERE id=1 LIMIT 1')[0]||null;
     this.clockHighWaterMark=guard?Number(guard.highest_world_minute):null;
@@ -476,11 +516,11 @@ export class SovereignWorld {
             return this.yieldRuntime().then(()=>item);}
           return item;
         }});
-        await archive.verifyBacking(()=>this.yieldRuntime());
         assertMonotonicSnapshot(world,{worldId:guard?.world_id||null});
         if(meta.world_minute!==undefined&&Number(meta.world_minute)!==world.clock.worldMinute)throw new Error('sovereign_snapshot_metadata_mismatch');
         if(meta.ledger_head!==undefined&&meta.ledger_head!==world.ledgerHead)throw new Error('sovereign_snapshot_metadata_mismatch');
         assertMonotonicSnapshot(world,{highWaterMark,worldId:guard?.world_id||null});
+        await this.verifyKnowledgeBacking(archive);
         selected={world,generation:meta.generation,source:meta.source};
         this.durablePublicSnapshot=recoveredPublic;
         if(recoveredPublic?.history)this.committedHistory=recoveredPublic.history;
@@ -549,7 +589,6 @@ export class SovereignWorld {
         return this.yieldRuntime().then(()=>item);}
       return item;
     }});
-    await archive.verifyBacking(()=>this.yieldRuntime());
     assertMonotonicSnapshot(restored,{
       highWaterMark:this.clockHighWaterMark,
       worldId:this.committedStats?.worldId||null
@@ -557,6 +596,7 @@ export class SovereignWorld {
     if(Number(meta.world_minute)!==Number(restored.clock.worldMinute)||String(meta.ledger_head)!==String(restored.ledgerHead)){
       throw new Error('sovereign_committed_snapshot_metadata_mismatch');
     }
+    await this.verifyKnowledgeBacking(archive);
     this.durablePublicSnapshot=recoveredPublic;
     this.committedPublicSnapshot=null;this.committedPublicWorldMinute=null;
     if(recoveredPublic?.history)this.committedHistory=recoveredPublic.history;
@@ -739,11 +779,13 @@ export class SovereignWorld {
   }){
     const releaseResidentCaches=this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT;
     const partsPerTransaction=this.snapshotPartsPerTransaction();
+    const epoch=this.knowledgeBackingEpoch();
+    let verifiedBacking=Boolean(this.knowledgeArchive&&epoch!==undefined&&this.verifiedBackingEpoch===epoch);
     // Reserve enough headroom before staging: the exact chunk count is known
     // only after streaming, and an incomplete inactive slot still costs rows.
     const stagedBins=this.knowledgeArchive?.stagedBinCount()||0;
     if(!reserveWriteBudget(currentBudget,MAX_STAGED_SNAPSHOT_PARTS+
-      Math.ceil(MAX_STAGED_SNAPSHOT_PARTS/partsPerTransaction)+15+stagedBins*2).allowed){
+      Math.ceil(MAX_STAGED_SNAPSHOT_PARTS/partsPerTransaction)+15+stagedBins*3).allowed){
       return {persisted:false,reason:'write_budget_exhausted'};
     }
     const generation=nextSnapshotSlot(this.lastPersistedGeneration);
@@ -753,13 +795,14 @@ export class SovereignWorld {
       this.ctx.storage.transactionSync(()=>{
         const chargeDay=utcDay();
         const budget=this.readPersistenceBudget(chargeDay,currentBudget.limit);
-        const admission=reserveWriteBudget(budget,2);
+        const admission=reserveWriteBudget(budget,3);
         if(!admission.allowed)throw new Error('knowledge_staging_budget_exhausted');
-        this.sql.exec('INSERT INTO knowledge_bins(id,data) VALUES(?,?) ON CONFLICT(id) DO NOTHING',id,data);
+        this.sql.exec('INSERT INTO knowledge_bins(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',id,data);
         this.sql.exec('UPDATE persistence_budget SET day=?,rows_written=?,updated_at=? WHERE id=1',chargeDay,admission.budget.rowsWritten,Date.now());
       });
       return id;
     },()=>this.yieldRuntime());
+    if(verifiedBacking&&this.knowledgeBackingEpoch()!==epoch+stagedBins)verifiedBacking=false;
     this.knowledgeArchive?.releaseReadCaches({dropLookupIndexes:releaseResidentCaches});
     const slotBase=generation==='slot-b'?1_000_000:0;
     let chunkCount=0,stagedPartBatches=0;
@@ -813,7 +856,7 @@ export class SovereignWorld {
       ?Number([...this.sql.exec('SELECT row_count AS count FROM world_seal_inventory WHERE id=1 LIMIT 1')][0]?.count||0)
       :0;
     const sealPruneRows=due&&sealCount>=4096?1:0;
-    const rowWrites=1+estimateSnapshotRowWrites({
+    const rowWrites=1+Number(verifiedBacking)+estimateSnapshotRowWrites({
       chunkCount:0,
       sealDue:due,
       sealPruneRows,
@@ -859,15 +902,24 @@ export class SovereignWorld {
     });
     await this.ctx.storage.sync?.();
     // Publication already succeeded; optional maintenance cannot roll it back.
-    try{this.collectKnowledgeBins(day,currentBudget.limit);}
+    let collected;
+    try{collected=this.collectKnowledgeBins(day,currentBudget.limit);}
     catch(error){console.error('CYMONIA_KNOWLEDGE_GC_DEFERRED',String(error?.message||error).slice(0,200));}
+    // Staged bin bodies were hashed on creation. Collection only erased data
+    // outside both durable slots and the live archive. A new stamp can avoid
+    // re-reading that same immutable backing on the next cold wake.
+    if(verifiedBacking){
+      const currentEpoch=this.knowledgeBackingEpoch();
+      if(currentEpoch===epoch+stagedBins+collected)
+        await this.rememberVerifiedBacking(currentEpoch,this.knowledgeArchive.backingFingerprint());
+    }
 
     return {
       persisted:true,
       generation,
       chunkCount,
       committedAtRealMs:Date.now(),
-      rowWrites:rowWrites+stagedBins*2+chunkCount+stagedPartBatches,
+      rowWrites:rowWrites+stagedBins*3+chunkCount+stagedPartBatches,
       rowsWritten:this.readPersistenceBudget(day,currentBudget.limit).rowsWritten,
     };
   }
@@ -883,7 +935,7 @@ export class SovereignWorld {
     for(const {id} of candidates){
       this.knowledgeGcCursor=id;if(retained.has(id))continue;
       if(deleted>=2)break;
-      const budget=this.readPersistenceBudget(day,limit),admission=reserveWriteBudget(budget,2);
+      const budget=this.readPersistenceBudget(day,limit),admission=reserveWriteBudget(budget,3);
       if(!admission.allowed)break;
       this.ctx.storage.transactionSync(()=>{
         this.sql.exec('DELETE FROM knowledge_bins WHERE id=?',id);
@@ -899,6 +951,7 @@ export class SovereignWorld {
       this.sql.exec('INSERT INTO knowledge_bin_slots(id,bin_ids) VALUES(2,?) ON CONFLICT(id) DO UPDATE SET bin_ids=excluded.bin_ids',JSON.stringify([this.knowledgeGcCursor]));
       this.sql.exec('UPDATE persistence_budget SET day=?,rows_written=?,updated_at=? WHERE id=1',day,admission.budget.rowsWritten,Date.now());
     });
+    return deleted;
   }
 
   async refreshPublicSnapshot({clock=this.world.clock,ledgerHead=this.world.ledgerHead,capture=false}={}){
@@ -1054,7 +1107,7 @@ export class SovereignWorld {
     const pending=(this.knowledgeArchive?.backingBytes||0)+3*(this.knowledgeArchive?.dirtyCodeUnits||0);
     const bins=Math.ceil(pending/(1024*1024));
     const chunks=this.lastSnapshotChunkCount||1;
-    const rows=7+2*bins+chunks+Math.ceil(chunks/this.snapshotPartsPerTransaction())+
+    const rows=8+3*bins+chunks+Math.ceil(chunks/this.snapshotPartsPerTransaction())+
       estimateSnapshotRowWrites({chunkCount:0,sealDue:true,sealPruneRows:1});
     const minutesPerRealDay=86400000/REAL_MS_PER_WORLD_MINUTE;
     return Math.max(PERSIST_INTERVAL_WORLD_MINUTES,Math.ceil(minutesPerRealDay*rows/(SAFE_ROW_WRITE_BUDGET-2000)));
@@ -1086,9 +1139,14 @@ export class SovereignWorld {
         console.error('CYMONIA_PROGRAMMABLE_HOST_UNAVAILABLE',String(error?.message||error).slice(0,200));
         return null;
       }):null;
-      const advance=(now,options)=>programmable
-        ?advanceWorldWithGuest(this.world,now,maxCatchup,maxOutage,options,programmable)
-        :advanceWorldBounded(this.world,now,maxCatchup,maxOutage,options);
+      const worldRule=age?.installation?.scope==='world';
+      let worldRuleRan=false;
+      const advance=(now,options)=>{
+        if(!programmable||(worldRule&&worldRuleRan))
+          return advanceWorldBounded(this.world,now,maxCatchup,maxOutage,options);
+        worldRuleRan=worldRule;
+        return advanceWorldWithGuest(this.world,now,maxCatchup,maxOutage,options,programmable);
+      };
       const advancementStartedAt=Date.now();
       console.log('CYMONIA_ADVANCE_BEGIN',JSON.stringify({worldMinute:this.world.clock.worldMinute}));
       const progress=await advance(Date.now(),{maxSegments:deferCheckpoint?Math.min(1,maxSegments):maxSegments,targetWorldMinute:this.pendingAdvanceTarget??Infinity});
@@ -1652,6 +1710,12 @@ export default {
     if(url.pathname==='/runtime-heartbeat')return json({ok:false,error:'not_found'},404);
     const id=env.WORLD.idFromName('canonical-v2'),stub=env.WORLD.get(id),routed=new URL(request.url);
     routed.pathname=`/world${url.pathname}`;
-    return stub.fetch(new Request(routed,request));
+    try{return await stub.fetch(new Request(routed,request));}
+    catch(error){
+      if(!String(error?.message||error).includes('Exceeded allowed rows read in Durable Objects free tier'))throw error;
+      const now=Date.now(),retryAt=nextUtcDayStart(now);
+      return json({ok:false,error:'durable_read_budget_exhausted',retry_at:new Date(retryAt).toISOString()},
+        503,{'retry-after':String(Math.ceil((retryAt-now)/1000))});
+    }
   }
 };
