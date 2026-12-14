@@ -354,8 +354,13 @@ try {
     journal:[{type:'WORLD_RULE_EXECUTED',actorId:recoveredId,worldMinute:20,path:'/workspace/climate.js'}]
   };
   await page.route(`**/api/v2/age/source/${sourceHash}`,route=>route.fulfill({json:{ok:true,source}}));
+  liveWorld.presentation={frame:{width:1,height:1,rgba:'/wAA/w=='}};
   await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>document.querySelector('.truth-badge').dataset.mode==='LIVE');
+  await page.locator('#worldPresentation').waitFor({state:'visible'});
+  const pixel=await page.locator('#worldPresentation').evaluate(canvas=>
+    [...canvas.getContext('2d').getImageData(0,0,1,1).data]);
+  assert.deepEqual(pixel,[255,0,0,255]);
   await page.locator('#programmableOpen').click();
   assert.match(await page.locator('#programmableSummary').innerText(),/4 executions/);
   await page.locator('#programmableSummary [data-age-hash]').first().click();
@@ -366,6 +371,7 @@ try {
   await page.route('**/api/v2/state',route=>route.fulfill({status:503,body:'World unavailable'}));
   await page.goto(`${url}/?view=conversations`,{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>document.querySelector('.truth-badge')?.dataset.mode==='REPLAY');
+  assert.equal(await page.locator('#worldPresentation').isVisible(),false);
   assert.equal(await dialogue.count(),2);
   assert.match(await page.locator('#historyTimeline [role="status"]').innerText(),/Last confirmed conversations/);
   assert.match(await dialogue.first().innerText(),/GitHub <member> → 01/);

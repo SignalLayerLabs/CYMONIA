@@ -24,6 +24,14 @@ test('a moving calendar alone cannot satisfy autonomous world verification',asyn
   const verify=await validator(),{a,b,sa,sb}=fixture();sb.citizens=structuredClone(sa.citizens);
   assert.throws(()=>verify(a,b,sa,sb,300000),/citizen state/);
 });
+test('an executed replacement kernel can run a world with a different population',async()=>{
+  const verify=await validator(),{a,b,sa,sb}=fixture();
+  sb.citizens=[];
+  sb.programmableAge={installation:{scope:'world',replacesSimulation:true,applied:4,lastExecutionWorldMinute:sb.clock.worldMinute}};
+  assert.equal(verify(a,b,sa,sb,300000).guestExecutionWorldMinute,sb.clock.worldMinute);
+  sb.programmableAge.installation.lastExecutionWorldMinute=sa.clock.worldMinute;
+  assert.throws(()=>verify(a,b,sa,sb,300000),/citizen disappeared/);
+});
 test('autonomous verification rejects a stalled heartbeat, a lagging clock and a stale scheduler',async()=>{
   const verify=await validator();
   for(const mutate of [b=>b.heartbeat.tick_stalled=true,b=>b.lag_world_minutes=500,b=>b.scheduler.last_received_real_ms=100000]){

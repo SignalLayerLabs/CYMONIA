@@ -110,6 +110,105 @@ test('a later guest fault rejects its output and returns control to the canonica
   assert.ok(world.ledger.some(event=>event.type==='WORLD_RULE_FAULT'));
 });
 
+test('a guest kernel replaces the native simulation across unrelated domains and survives SQLite recovery',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),world=instance.world;
+  const [actor,other]=world.citizens,objectId=world.objects[0].id,path='/workspace/world.js';
+  const now=world.clock.realEpochMs;
+  await host.turn(world,actor,{action:'read',path:sourcePath,goal:'Create our own calendar, public treasury and evolution'});
+  const program=`import {WORLD_MINUTES_PER_DAY} from '/source/world/constants.js';
+    export function stepWorld({frame,views,realm}) {
+      const edits=[{path:['environment','temperatureC'],value:31},{path:['citizens',1,'body','health'],value:63},
+        {path:['citizens',1,'position'],value:{x:12,y:15}},
+        {path:['citizens',1,'cognition','kernelOrigin'],value:'guest'},
+        {path:['currencySystems'],value:[{id:'credits',supply:1234}]},
+        {path:['timeLaws'],value:{hoursPerDay:11,period:WORLD_MINUTES_PER_DAY}},
+        {path:['presentation'],value:{frame:{width:1,height:1,rgba:'/wAA/w=='}}}];
+      if(!realm.didRemove)edits.push({path:['objects',0],remove:true});
+      return {baseline:false,edits,reads:[{path:['currencySystems',0,'supply']}],
+        realm:{didRemove:true,elapsed:(realm.elapsed||0)+frame.delta,observed:views[0]?.value??null}};
+    }`;
+  await host.turn(world,actor,edit(0,path,program));
+  await host.turn(world,actor,{action:'install',scope:'world',revision:1,path,reads:[{path:['citizens',1,'body']}]});
+  assert.equal(world.programmableAge.installation.scope,'world');
+  assert.equal(other.body.health,100,'installation trial leaves canonical state intact');
+  assert.equal(world.objects[0].id,objectId);
+  const biologicalAge=other.body.ageMinutes;
+  await advanceWorldWithGuest(world,now+12000,30,360,{maxSegments:1},host);
+  assert.equal(world.clock.worldMinute,12);
+  assert.equal(other.body.ageMinutes,biologicalAge,'the guest owns physical and biological advancement');
+  assert.equal(other.body.health,63);
+  assert.deepEqual(other.position,{x:12,y:15});
+  assert.equal(other.cognition.kernelOrigin,'guest');
+  assert.ok(!world.objects.some(object=>object.id===objectId));
+  assert.deepEqual(world.currencySystems,[{id:'credits',supply:1234}]);
+  assert.equal(world.timeLaws.hoursPerDay,11);
+  assert.deepEqual(publicWorld(world).presentation.frame,{width:1,height:1,rgba:'/wAA/w=='});
+  assert.ok(publicWorld(world).programmableAge.installation.changes.includes('currencySystems'));
+  await instance.persist({forceSeal:true});
+  const {instance:restored}=await wake(storage);
+  const recovered=restored.world;
+  await advanceWorldWithGuest(recovered,now+20000,30,360,{maxSegments:1},host);
+  assert.equal(recovered.clock.worldMinute,20);
+  assert.equal(recovered.programmableAge.realm.elapsed,20);
+  assert.equal(recovered.programmableAge.realm.observed,1234);
+  assert.equal(recovered.currencySystems[0].supply,1234);
+  assert.ok(verifyLedger(recovered));
+  await host.turn(recovered,recovered.citizens[0],{action:'remove',revision:1});
+  advanceWorldTo(recovered,now+25000);
+  assert.equal(recovered.clock.worldMinute,25);
+  assert.notEqual(recovered.citizens[1].body.ageMinutes,biologicalAge);
+});
+
+test('an invalid guest transaction rolls back its changes and leaves the clock and private account data under host control',async()=>{
+  const world=createSovereignGenesis({realEpochMs:0}),[actor]=world.citizens,path='/workspace/rejected.js';
+  actor.externalId='private-host-identity';
+  await host.turn(world,actor,{action:'read',path:sourcePath,goal:'Check the state transaction boundary'});
+  await host.turn(world,actor,edit(0,path,`export function stepWorld({frame,views}) {
+    if(JSON.stringify(views).includes('private-host-identity'))throw Error('Host identity exposed');
+    return {baseline:false,edits:[
+      {path:['uncommittedInnovation'],value:1},
+      ...(frame.from>0?[{path:['citizens',0,'body'],value:null}]:[])
+    ]};
+  }`));
+  await host.turn(world,actor,{action:'install',scope:'world',revision:1,path,reads:[{path:['citizens',0]}]});
+  assert.equal(world.programmableAge.installation.scope,'world');
+  world.clock.worldMinute=1;
+  await advanceWorldWithGuest(world,5000,30,360,{maxSegments:1},host);
+  assert.equal(world.uncommittedInnovation,undefined);
+  assert.equal(actor.externalId,'private-host-identity');
+  assert.ok(actor.body);
+  assert.match(world.programmableAge.installation.fault,/Citizen record/);
+  assert.ok(world.clock.worldMinute>1);
+  assert.ok(verifyLedger(world));
+
+  await host.turn(world,actor,edit(1,path,`export function stepWorld(){return {baseline:false,edits:[{path:['ledgerBaseSeq'],value:0}]};}`));
+  await host.turn(world,actor,{action:'test',scope:'world',revision:2,path});
+  assert.match(world.programmableAge.projects[actor.id].feedback,/execution host/);
+});
+
+test('a running kernel can write and install its own successor at the next simulation pulse',async()=>{
+  const world=createSovereignGenesis({realEpochMs:0}),[actor]=world.citizens;
+  const path='/workspace/author.js',next='/workspace/next.js';
+  await host.turn(world,actor,{action:'read',path:sourcePath,goal:'Create a program that rewrites our own laws'});
+  const successor=`export function stepWorld(){return {baseline:false,edits:[{path:['governance'],value:{voices:7}}]};}`;
+  await host.turn(world,actor,edit(0,path,`export function stepWorld({revision}){
+    return {baseline:false,edits:[{path:['governance'],value:{voices:2}}],software:{revision,
+      edits:[{path:${JSON.stringify(next)},source:${JSON.stringify(successor)}}],
+      install:{path:${JSON.stringify(next)}}}};
+  }`));
+  await host.turn(world,actor,{action:'install',scope:'world',revision:1,path});
+  await advanceWorldWithGuest(world,1000,30,360,{maxSegments:1},host);
+  assert.equal(world.governance.voices,2);
+  assert.equal(world.programmableAge.installation.path,next);
+  assert.equal(world.programmableAge.versions.at(-1).authoring,path);
+  assert.equal(world.programmableAge.installation.applied,0);
+  await advanceWorldWithGuest(world,2000,30,360,{maxSegments:1},host);
+  assert.equal(world.governance.voices,7);
+  assert.equal(world.programmableAge.installation.applied,1);
+  assert.ok(verifyLedger(world));
+});
+
 
 test('a Durable Object exposes only committed source across a storage wake',async t=>{
   const storage=sqliteStorage();

@@ -22,7 +22,23 @@ function citizenLabel(id){return state.citizenLabels.get(id)||id;}
 function goalLabel(g){if(!g)return 'No long-term goal exposed';if(typeof g==='string')return g;const actions=Array.isArray(g.actionTypes)?g.actionTypes:[],concepts=Array.isArray(g.concepts)?g.concepts:[];return [actions.length?actions.join(' → '):'',concepts.length?`concepts ${concepts.join(', ')}`:''].filter(Boolean).join(' · ')||'Self-directed';}
 function modeLabel(mode){return({[CONNECTION.LIVE]:'LIVE · CANONICAL WORLD',[CONNECTION.DEGRADED]:'DEGRADED · LAST CANONICAL STATE',[CONNECTION.REPLAY]:'OFFLINE · GENESIS REPLAY',[CONNECTION.RECONNECTING]:'RECONNECTING TO CANONICAL WORLD',[CONNECTION.CONNECTING]:'CONNECTING TO CANONICAL WORLD'})[mode]||mode;}
 function setConnectionMode(mode,detail){state.mode=mode;const badge=document.querySelector('.truth-badge');if(badge)badge.dataset.mode=mode;$('truthText').textContent=modeLabel(mode);$('worldStatus').textContent=mode===CONNECTION.LIVE?'CANONICAL WORLD':mode;if(mode===CONNECTION.DEGRADED&&detail?.retryInMs)$('worldStatus').textContent=`RETRY ${Math.ceil(detail.retryInMs/1000)}s`;if(!$('societyHistory').hidden&&$('historyCategory').value==='dialogue')renderHistory();}
-function acceptWorld(world,meta={}){state.citizenLabels=indexCitizenLabels(world.citizens);if(meta.canonical)rememberDialogue(world);state.world=world;state.renderer?.setState(world);state.renderer?.setOwnedCitizen?.(state.myAvatar?.citizenId||null);$('worldLoader')?.classList.add('ready');renderAll();}
+function renderWorldPresentation(frame){
+  const canvas=$('worldPresentation');
+  if(!canvas)return;
+  canvas.hidden=true;
+  if(!frame||!Number.isSafeInteger(frame.width)||!Number.isSafeInteger(frame.height)||
+    frame.width<=0||frame.height<=0||frame.width*frame.height>160*160||
+    typeof frame.rgba!=='string'||frame.rgba.length!==4*Math.ceil(frame.width*frame.height*4/3))return;
+  try{
+    const bytes=atob(frame.rgba);
+    if(bytes.length!==frame.width*frame.height*4)return;
+    const pixels=Uint8ClampedArray.from(bytes,value=>value.charCodeAt(0));
+    canvas.width=frame.width;canvas.height=frame.height;
+    canvas.getContext('2d').putImageData(new ImageData(pixels,frame.width,frame.height),0,0);
+    canvas.hidden=false;
+  }catch{return;}
+}
+function acceptWorld(world,meta={}){state.citizenLabels=indexCitizenLabels(world.citizens);if(meta.canonical)rememberDialogue(world);state.world=world;state.renderer?.setState(world);renderWorldPresentation(world.presentation?.frame);state.renderer?.setOwnedCitizen?.(state.myAvatar?.citizenId||null);$('worldLoader')?.classList.add('ready');renderAll();}
 function renderTop(){
   const w=state.world;if(!w)return;
   const living=w.citizens.filter(c=>c.alive).length,embodied=w.citizens.length,human=w.citizens.filter(c=>c.kind==='HUMAN_LINKED').length,climate=climateState(w),visibility=state.renderer?.populationVisibility?.()||{visible:living,total:living};
@@ -461,7 +477,7 @@ function renderProgrammableAge(){
   out.innerHTML=`
     <p>${label(age.discovered.actorId)} discovered programmable source · ${esc(dateLabel(age.discovered.worldMinute))}</p>
     <h3>Active world rule</h3>
-    ${rule?`<p><code>${esc(rule.path)}</code> · revision ${Number(rule.revision)} · ${label(rule.actorId)}</p>
+    ${rule?`<p><code>${esc(rule.path)}</code> · ${rule.scope==='world'?'World kernel':'Climate'} · revision ${Number(rule.revision)} · ${label(rule.actorId)}</p>
       <p>${rule.fault?esc(rule.fault):`${Number(rule.applied||0)} executions${rule.changes?.length?' · first changed '+esc(rule.changes.join(', ')):''}`}</p>`:'<p>No world rule installed.</p>'}
     <h3>Projects</h3>
     ${projects.length?projects.map(project=>`<p><b>${label(project.actorId)}</b> ${esc(project.goal)}${project.feedback?`<br><small>${esc(project.feedback)}</small>`:''}</p>`).join(''):'<p>No projects recorded.</p>'}

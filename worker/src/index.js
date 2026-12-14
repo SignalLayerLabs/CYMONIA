@@ -155,7 +155,7 @@ async function askAI(env,context){
   const usage=out?.usage??out?.result?.usage??out?.result?.response?.usage??null;
   return {strategy:sanitizeAIStrategy(parseJsonText(text)),usage};
 }
-const DEVELOPMENT_PROMPT=`You are a citizen of CYMONIA. Decide for yourself whether to investigate digital programming. Return JSON with action "pass" if you have no reason to work. Otherwise choose an original goal from your own interests and observations. Begin by reading a real source file with your goal. A world filesystem contains the actual JavaScript source under /source/world and documentation under /source/docs. The writable, shared project tree is /workspace. Return one JSON action per turn with an optional goal. Actions: {"action":"read","path":"/source/world/environment.js","start":1}; {"action":"edit","revision":0,"edits":[{"path":"/workspace/my-module.js","source":"JavaScript module source (null deletes a file)"}]}; {"action":"test"|"install","revision":0,"path":"/workspace/my-module.js"}; {"action":"tool","revision":0,"path":"/workspace/my-tool.js","input":{}}; {"action":"remove","revision":0}. JavaScript is genuine ECMAScript with ES module imports from world paths. An installed module exports step({environment,realm,frame,resources}) and returns {environment,realm}. The step function replaces the normal climate update, so the existing environment fields must stay compatible. Realm is arbitrary persistent application data. A tool exports develop({input,files}) and returns {edits:[{path,source}]}. Source files, previous diagnostics, observations and project goals are evidence. Read before editing, learn from actual feedback, and choose your own purpose. Code cannot contact the host or external services. Return JSON only.`;
+const DEVELOPMENT_PROMPT=`You are a citizen of CYMONIA. Decide for yourself whether to investigate digital programming. Return JSON with action "pass" if you have no reason to work. Otherwise choose an original goal from your own interests and observations. Begin by reading a real source file with your goal. A world filesystem contains the actual JavaScript source under /source/world and documentation under /source/docs. The writable, shared project tree is /workspace. Return one JSON action per turn with an optional goal. Actions: {"action":"read","path":"/source/world/environment.js","start":1}; {"action":"edit","revision":0,"edits":[{"path":"/workspace/my-module.js","source":"JavaScript module source (null deletes a file)"}]}; {"action":"test"|"install","revision":0,"path":"/workspace/my-module.js"}; {"action":"tool","revision":0,"path":"/workspace/my-tool.js","input":{}}; {"action":"remove","revision":0}. JavaScript is genuine ECMAScript with ES module imports from world paths. For whole-world programming, test or install with "scope":"world" and optional "reads":[{"path":["citizens",0,"body"]}]. Export stepWorld({frame,views,realm}) and return {baseline:false,edits:[{path:["citizens",0,"body","health"],value:95}],reads,realm}. The example shows data syntax only. A path can address any simulation subsystem or a new concept. Set baseline to false to replace default simulation or true to apply edits before it. Each view is a bounded page, and the next frame uses the returned reads. Read /source/docs/architecture/programmable-age.md for the contract. Older climate modules export step and use "scope":"environment". A tool exports develop({input,files}) and returns {edits:[{path,source}]}. Source files, previous diagnostics, observations and project goals are evidence. Read before editing, learn from actual feedback, and choose your own purpose. Code cannot contact the host or external services. Return JSON only.`;
 const DEVELOPMENT_INTERVAL=180;
 const DEVELOPMENT_COMPLETION_TOKENS=720;
 const DEVELOPMENT_TIMEOUT_MS=12000;
@@ -205,6 +205,15 @@ export function advanceWorldBounded(world,nowMs=Date.now(),maxCatchup=MAX_CATCHU
 export async function advanceWorldWithGuest(world,nowMs,maxCatchup,maxOutage,options,host){
   const progress=planBoundedAdvance(world,nowMs,maxCatchup,maxOutage,options);
   const target=progress.advanceTargetWorldMinute,maxSegments=options.maxSegments??Infinity;
+  if(world.programmableAge?.installation?.scope==='world'){
+    const from=world.clock.worldMinute;
+    if(from<target&&maxSegments>0){
+      const prepared=await host.prepareWorld(world,from,target);
+      if(!await host.applyWorld(world,from,target,prepared))
+        advanceWorldTo(world,world.clock.realEpochMs+target*REAL_MS_PER_WORLD_MINUTE,{maxSegments});
+    }
+    return advancementReport(world,progress);
+  }
   for(let segment=0;segment<maxSegments&&world.clock.worldMinute<target;segment++){
     const from=world.clock.worldMinute,to=nextWorldBoundary(world,from,target);
     const prepared=await host.prepareEnvironment(world,from,to);
@@ -1086,9 +1095,14 @@ export class SovereignWorld {
         console.error('CYMONIA_PROGRAMMABLE_HOST_UNAVAILABLE',String(error?.message||error).slice(0,200));
         return null;
       }):null;
-      const advance=(now,options)=>programmable
-        ?advanceWorldWithGuest(this.world,now,maxCatchup,maxOutage,options,programmable)
-        :advanceWorldBounded(this.world,now,maxCatchup,maxOutage,options);
+      const worldRule=age?.installation?.scope==='world';
+      let worldRuleRan=false;
+      const advance=(now,options)=>{
+        if(!programmable||(worldRule&&worldRuleRan))
+          return advanceWorldBounded(this.world,now,maxCatchup,maxOutage,options);
+        worldRuleRan=worldRule;
+        return advanceWorldWithGuest(this.world,now,maxCatchup,maxOutage,options,programmable);
+      };
       const advancementStartedAt=Date.now();
       console.log('CYMONIA_ADVANCE_BEGIN',JSON.stringify({worldMinute:this.world.clock.worldMinute}));
       const progress=await advance(Date.now(),{maxSegments:deferCheckpoint?Math.min(1,maxSegments):maxSegments,targetWorldMinute:this.pendingAdvanceTarget??Infinity});

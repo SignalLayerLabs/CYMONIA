@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 
+function ranWorldKernel(world){
+  const rule=world.programmableAge?.installation;
+  return rule?.scope==='world'&&rule.replacesSimulation===true&&!rule.fault&&
+    Number.isSafeInteger(rule.lastExecutionWorldMinute)&&rule.applied>0;
+}
+
+export function hasObservableSimulation(world){
+  return Array.isArray(world?.citizens)&&(world.citizens.some(c=>c.alive&&c.currentAction)||ranWorldKernel(world));
+}
+
 export function verifyAutonomousSamples(a,b,sa,sb,nowMs,{minAdvanceMinutes=120,quietEndedRealMs=nowMs}={}){
   assert.ok(a.ok&&b.ok,'canonical health unavailable');
   assert.equal(a.world_id,b.world_id,'canonical world identity changed');
@@ -17,6 +27,10 @@ export function verifyAutonomousSamples(a,b,sa,sb,nowMs,{minAdvanceMinutes=120,q
   const received=b.scheduler?.last_received_real_ms;
   assert.ok(Number.isFinite(received)&&received<=nowMs&&nowMs-received<60_000,'autonomous scheduler is missing or stale');
   assert.ok(sb.clock.worldMinute>sa.clock.worldMinute,'public state did not advance');
+  const rule=sb.programmableAge?.installation;
+  if(ranWorldKernel(sb)&&rule.lastExecutionWorldMinute>sa.clock.worldMinute&&rule.lastExecutionWorldMinute<=sb.clock.worldMinute)
+    return {worldId:b.world_id,from:a.world_minute,to:b.world_minute,advancedMinutes,lag:b.lag_world_minutes,
+      citizens:sb.citizens.length,guestExecutionWorldMinute:rule.lastExecutionWorldMinute};
   const old=new Map(sa.citizens.map(c=>[c.id,c])),current=new Map(sb.citizens.map(c=>[c.id,c]));
   assert.ok(old.size>0,'canonical citizens unavailable');
   for(const id of old.keys())assert.ok(current.has(id),'existing citizen disappeared');

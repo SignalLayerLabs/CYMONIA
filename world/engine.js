@@ -28,6 +28,7 @@ import {advanceDestructionState,applyDestruction,applyRepair,createGrievance,pub
 import {authorProgram,craftWorkshopDevice,maybeLearnRoutineFromExperience,programSummary,recordProgramOutcome} from './programming.js';
 import {executePhysicalOperations} from './physical-operations.js';
 import {publicProgrammableAge} from './programmable-age.js';
+import {worldPresentation} from './world-kernel.js';
 import {hasPhysicalPayload,physicalActionView} from './physical-actions.js';
 import {knownProcedure,rememberProcedure,recordProcedureOutcome,learnProcedure,teachProcedure,modifyProcedure,decayProcedureKnowledge,procedureSummary} from './procedures.js';
 
@@ -303,6 +304,7 @@ function* publicRecords(items,project){
 export function publicWorld(world,nowMs=Date.now(),{collect=Array.from}={}){
   const at=world.clock.worldMinute;
   const dialogue=publicDialogue(world),programmableAge=publicProgrammableAge(world);
+  const presentation=worldPresentation(world.presentation);
   return {
     version:world.version,
     worldId:world.worldId,
@@ -324,6 +326,7 @@ export function publicWorld(world,nowMs=Date.now(),{collect=Array.from}={}){
     history:classifyHistory(world).entries.slice(0,200),
     ...(dialogue?{dialogue}:{}),
     ...(programmableAge?{programmableAge}:{}),
+    ...(presentation?{presentation}:{}),
     recentLedger:world.ledger.slice(-80).filter(e=>['PHYSICAL_IMPACT','STRUCTURE_DAMAGED','STRUCTURE_FRACTURED','ENTITY_DAMAGED','ENTITY_DESTROYED','RESOURCE_PATCH_DAMAGED','REPAIR_COMPLETED','GRIEVANCE_CREATED','PROGRAM_CREATED','PROGRAM_TRIGGERED','DEVICE_INVENTED','DEVICE_REPROGRAMMED','DEVICE_PROGRAM_FAILED','PHYSICAL_OPERATIONS_EXECUTED','PROCEDURE_DISCOVERED','PROCEDURE_MODIFIED','PROCEDURE_TRANSMITTED','PROCEDURE_LOST'].includes(e.type)).map(e=>({id:e.id,type:e.type,worldMinute:e.worldMinute,actorId:e.actorId,payload:publicEventPayload(e),causes:e.causes})),
     physicalReceipts:(world.physicalReceipts||[]).slice(-32).map(publicPhysicalReceipt),
     ledgerHead:world.ledgerHead,
