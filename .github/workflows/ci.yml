@@ -102,7 +102,10 @@ jobs:
       - name: Wait for canonical heartbeat after publishing the Observer
         run: |
           for i in $(seq 1 20); do
-            curl --max-time 60 -fsS https://cymonia.pages.dev/api/v2/health -o /tmp/cymonia-post-worker-health.json 2>/dev/null || true
+            curl --max-time 60 -sS https://cymonia.pages.dev/api/v2/health -o /tmp/cymonia-post-worker-health.json 2>/dev/null || true
+            if node -e "const fs=require('fs');try{const h=JSON.parse(fs.readFileSync('/tmp/cymonia-post-worker-health.json'));if(h.error==='durable_read_budget_exhausted'){console.error('Cloudflare Durable Objects daily read quota exhausted until '+h.retry_at);process.exit(0)}}catch{}process.exit(1)"; then
+              exit 1
+            fi
             node -e "const fs=require('fs');try{const h=JSON.parse(fs.readFileSync('/tmp/cymonia-post-worker-health.json'));process.exit(h.ok&&h.service==='cymonia-sovereign-world'&&Number.isFinite(h.world_minute)?0:1)}catch{process.exit(1)}" && break
             sleep 2
           done
