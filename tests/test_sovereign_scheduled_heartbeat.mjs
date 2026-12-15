@@ -31,10 +31,11 @@ test('scheduled heartbeat gives an unattended existing world incoming requests t
   worker.scheduled({scheduledTime:60000,cron:'* * * * *'},s.env,s.ctx);
   await flush();
   assert.deepEqual(s.windows,[60000]);
-  t.mock.timers.tick(20000);await flush();
-  assert.deepEqual(s.windows,[60000,80000]);
-  t.mock.timers.tick(20000);await flush();await Promise.all(s.waits);
-  assert.deepEqual(s.windows,[60000,80000,100000]);
+  t.mock.timers.tick(10000);await flush();
+  assert.deepEqual(s.windows,[60000,70000]);
+  for(let i=0;i<4;i++){t.mock.timers.tick(10000);await flush();}
+  await Promise.all(s.waits);
+  assert.deepEqual(s.windows,[60000,70000,80000,90000,100000,110000]);
   assert.equal(s.instance.world.clock.worldMinute,0,'scheduler requests must not invent simulation time');
   assert.equal(s.alarm(),75000,'later heartbeats must preserve the real existing alarm');
 });
@@ -42,9 +43,10 @@ test('scheduled heartbeat gives an unattended existing world incoming requests t
 test('an object reset in one scheduled pulse does not suppress later CPU-window renewals',async t=>{
   const s=setup(t,{failFirst:true});assert.equal(typeof worker.scheduled,'function');
   worker.scheduled({scheduledTime:60000,cron:'* * * * *'},s.env,s.ctx);
-  await flush();t.mock.timers.tick(20000);await flush();t.mock.timers.tick(20000);await flush();
+  await flush();
+  for(let i=0;i<5;i++){t.mock.timers.tick(10000);await flush();}
   await Promise.all(s.waits);
-  assert.deepEqual(s.windows,[80000,100000]);
+  assert.deepEqual(s.windows,[70000,80000,90000,100000,110000]);
   assert.equal(s.instance.world.clock.worldMinute,0);
 });
 
@@ -54,10 +56,12 @@ test('one slow scheduled request cannot delay the next incoming CPU renewal',asy
   const original=s.env.WORLD.get;
   s.env.WORLD.get=id=>{const stub=original(id);return {fetch:async request=>{calls++;if(calls===1)await slow;return stub.fetch(request);}};};
   worker.scheduled({scheduledTime:60000,cron:'* * * * *'},s.env,s.ctx);
-  await flush();t.mock.timers.tick(20000);await flush();
-  assert.deepEqual(s.windows,[80000],'second pulse must enter while the first response is pending');
-  release();await flush();t.mock.timers.tick(20000);await flush();await Promise.all(s.waits);
-  assert.deepEqual(s.windows,[80000,80000,100000]);
+  await flush();t.mock.timers.tick(10000);await flush();
+  assert.deepEqual(s.windows,[70000],'second pulse must enter while the first response is pending');
+  release();await flush();
+  for(let i=0;i<4;i++){t.mock.timers.tick(10000);await flush();}
+  await Promise.all(s.waits);
+  assert.deepEqual(s.windows,[70000,70000,80000,90000,100000,110000]);
 });
 
 test('public requests cannot impersonate the scheduler-only heartbeat',async()=>{
@@ -73,7 +77,8 @@ test('real scheduled requests expose activation without extra storage writes',as
   await flush();
   const h=await (await s.instance.fetch(new Request('https://internal/world/health'))).json();
   assert.equal(h.scheduler?.last_received_real_ms,60000,'deploy verification must know the actual scheduler arrived');
-  t.mock.timers.tick(40000);await flush();await Promise.all(s.waits);
+  assert.equal(h.scheduler?.interval_ms,10000);
+  t.mock.timers.tick(50000);await flush();await Promise.all(s.waits);
 });
 
 test('an aborted scheduled request leaves the later independent slots running',async t=>{
@@ -83,26 +88,27 @@ test('an aborted scheduled request leaves the later independent slots running',a
     return stub.fetch(request);
   }};};
   worker.scheduled({scheduledTime:60000,cron:'* * * * *'},s.env,s.ctx);
-  await flush();t.mock.timers.tick(20000);await flush();t.mock.timers.tick(20000);await flush();
+  await flush();
+  for(let i=0;i<5;i++){t.mock.timers.tick(10000);await flush();}
   await Promise.all(s.waits);
-  assert.deepEqual(s.windows,[80000,100000]);
+  assert.deepEqual(s.windows,[70000,80000,90000,100000,110000]);
 });
 
-test('three failed responses are cancelled and fail the scheduled invocation',async t=>{
+test('all failed responses are cancelled and fail the scheduled invocation',async t=>{
   const s=setup(t);let cancelled=0;
   s.env.WORLD.get=()=>({fetch:async()=>new Response(new ReadableStream({cancel(){cancelled++;}}),{status:503})});
   worker.scheduled({scheduledTime:60000,cron:'* * * * *'},s.env,s.ctx);
   const rejected=assert.rejects(Promise.all(s.waits),/scheduled_world_heartbeat_unavailable/);
-  await flush();t.mock.timers.tick(20000);await flush();t.mock.timers.tick(20000);await flush();
-  await rejected;assert.equal(cancelled,3);
+  await flush();t.mock.timers.tick(50000);await flush();
+  await rejected;assert.equal(cancelled,6);
 });
 
 test('scheduler immediately echoes a post-decode challenge in a genuine independent request',async t=>{
  const s=setup(t);s.instance.awaitingColdCpuRenewal=true;s.instance.coldCpuRenewalToken='cold-challenge';
  worker.scheduled({scheduledTime:60000},s.env,s.ctx);await flush();
  assert.equal(s.instance.awaitingColdCpuRenewal,false);
- t.mock.timers.tick(20000);await flush();assert.equal(s.instance.awaitingColdCpuRenewal,false);
- t.mock.timers.tick(20000);await flush();await Promise.all(s.waits);
+ t.mock.timers.tick(10000);await flush();assert.equal(s.instance.awaitingColdCpuRenewal,false);
+ t.mock.timers.tick(40000);await flush();await Promise.all(s.waits);
 });
 
 test('a late old challenge response cannot overwrite a newer recovered object challenge',async t=>{
@@ -113,7 +119,7 @@ test('a late old challenge response cannot overwrite a newer recovered object ch
  }};};
  worker.scheduled({scheduledTime:60000},s.env,s.ctx);await flush();
  s.instance.coldCpuRenewalToken='new-challenge';
- t.mock.timers.tick(20000);await flush();assert.equal(s.instance.awaitingColdCpuRenewal,false);
- release();await flush();t.mock.timers.tick(20000);await flush();await Promise.all(s.waits);
+ t.mock.timers.tick(10000);await flush();assert.equal(s.instance.awaitingColdCpuRenewal,false);
+ release();await flush();t.mock.timers.tick(40000);await flush();await Promise.all(s.waits);
  assert.equal(s.instance.awaitingColdCpuRenewal,false,'late older responses must not undo the immediate new challenge renewal');
 });
