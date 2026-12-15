@@ -142,7 +142,7 @@ test('cold recovery frees duplicate knowledge indexes before reading SQLite arch
  t.mock.method(KnowledgeArchive.prototype,'verifyBacking',function(...args){
   checked=true;
   assert.ok(this.pages.size>0);
-  assert.ok([...this.pages.values()].every(page=>page.concepts==null));
+  assert.ok([...this.pages.values()].every(page=>page.conceptAliases==null));
   return verify.apply(this,args);
  });
  await wake(storage);

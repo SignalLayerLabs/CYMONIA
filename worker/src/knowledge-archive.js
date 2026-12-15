@@ -1,4 +1,4 @@
-import {bindKnowledgeStorage,bindKnowledgeView} from '../../world/knowledge-storage.js';
+import {bindEntityMembership,bindKnowledgeStorage,bindKnowledgeView} from '../../world/knowledge-storage.js';
 import {hash32} from '../../world/rng.js';
 import {deflateSync,inflateSync} from './vendor/fflate.js';
 import {archiveDigest} from './archive-digest.js';
@@ -33,7 +33,8 @@ const columnStorage=new WeakMap();
 const columnTypes={1:Uint8Array,2:Uint16Array,4:Uint32Array};
 function indexColumn(source=[],boolean=false,minimumBytes=2,encode=null){
   let length=source.length,capacity=length,width=boolean?1:minimumBytes;
-  let data=new columnTypes[width](capacity);
+  let data=new columnTypes[width](boolean?Math.ceil(capacity/8):capacity);
+  const read=boolean?index=>Boolean(data[index>>3]&(1<<(index&7))):index=>data[index];
   function write(index,value){
     if(boolean?typeof value!=='boolean':!Number.isSafeInteger(value)||value<0||value>=0xffffffff)
       throw new Error('knowledge_index_value_invalid');
@@ -41,17 +42,21 @@ function indexColumn(source=[],boolean=false,minimumBytes=2,encode=null){
     if(index>=capacity||needed>width){
       capacity=index>=capacity?Math.max(64,Math.ceil(capacity*1.5),index+1):capacity;
       width=Math.max(width,needed);
-      const next=new columnTypes[width](capacity);
+      const next=new columnTypes[width](boolean?Math.ceil(capacity/8):capacity);
       next.set(data);data=next;
     }
-    data[index]=value;
+    if(boolean){
+      const byte=index>>3,mask=1<<(index&7);
+      if(value)data[byte]|=mask;else data[byte]&=~mask;
+    }else data[index]=value;
   }
   for(let i=0;i<length;i++)write(i,encode?encode(source[i],i):source[i]);
-  const batch=(start,end)=>Array.from(data.subarray(start,end),boolean?Boolean:undefined);
+  const batch=boolean?(start,end)=>Array.from({length:end-start},(_,i)=>read(start+i)):
+    (start,end)=>Array.from(data.subarray(start,end));
   const column=new Proxy([],{
     get(target,key,receiver){if(key==='length')return length;
       if(key==='toJSON')return ()=>batch(0,length);
-      if(numeric(key)){const index=Number(key);return index<length?(boolean?Boolean(data[index]):data[index]):undefined;}
+      if(numeric(key)){const index=Number(key);return index<length?read(index):undefined;}
       return Reflect.get(target,key,receiver);},
     has(target,key){return numeric(key)?Number(key)<length:Reflect.has(target,key);},
     ownKeys(){return Array.from({length},(_,i)=>String(i)).concat('length');},
@@ -63,7 +68,7 @@ function indexColumn(source=[],boolean=false,minimumBytes=2,encode=null){
       const index=Number(key);write(index,value);length=Math.max(length,index+1);return true;
     }
   });
-  columnStorage.set(column,{batch,bytes:()=>data.byteLength,read:index=>index<length?data[index]:undefined,
+  columnStorage.set(column,{batch,bytes:()=>data.byteLength,read:index=>index<length?read(index):undefined,
     includes:(value,fromIndex)=>data.subarray(0,length).includes(value,fromIndex)});
   return column;
 }
@@ -127,8 +132,31 @@ function compactEntityList(archive,values){
   // Live membership appends IDs and keeps the existing ordered array reads.
   const column=new SharedStringColumn(archive,values,false),read=i=>column.at(i);
   const includesCode=columnStorage.get(column.codes).includes;
+  let membership=null;
+  // Sparse pages keep membership private to this citizen. They need one bit
+  // per dictionary code, while the column still provides ordered array reads.
+  const remember=code=>{
+    const page=code>>>10,bit=code&1023;
+    let bits=membership.get(page);
+    if(!bits){bits=new Uint32Array(32);membership.set(page,bits);}
+    bits[bit>>>5]|=1<<(bit&31);
+  };
+  const has=value=>{
+    const code=value===null?0:archive.columnStringCodes.get(value);
+    if(code===undefined)return typeof value!=='string'&&Array.prototype.includes.call(list,value);
+    if(!membership){
+      membership=new Map();
+      for(let i=0;i<column.length;i++)remember(column.readCode(i));
+    }
+    const bit=code&1023;
+    return Boolean(membership.get(code>>>10)?.[bit>>>5]&(1<<(bit&31)));
+  };
   const append=(...incoming)=>{
-    for(const entry of incoming)column.set(column.length,entry);
+    for(const entry of incoming){
+      const index=column.length;
+      column.set(index,entry);
+      if(membership)remember(column.readCode(index));
+    }
     return column.length;
   };
   const at=index=>{
@@ -159,7 +187,12 @@ function compactEntityList(archive,values){
       return Reflect.getOwnPropertyDescriptor(target,key);
     },
     set(target,key,value){
-      if(numeric(key)&&Number(key)<=column.length){column.set(Number(key),value);return true;}
+      if(numeric(key)&&Number(key)<=column.length){
+        const index=Number(key);
+        if(index===column.length)append(value);
+        else{column.set(index,value);membership=null;}
+        return true;
+      }
       if(key==='length'&&value===column.length)return true;
       throw new Error('known_entity_list_requires_contiguous_membership');
     },
@@ -169,6 +202,7 @@ function compactEntityList(archive,values){
     for(let i=start;i<end;i++)result[i-start]=read(i);
     return result;
   }});
+  bindEntityMembership(list,has);
   return list;
 }
 
@@ -310,7 +344,7 @@ export class KnowledgeArchive {
   releaseRestoreAliases(){
     // The duplicate concept columns only check aliasing during cold restore.
     // Keep the canonical citizen columns and the verified immutable page data.
-    for(const page of this.pages.values())if(page.concepts)page.concepts=null;
+    for(const page of this.pages.values())if(page.conceptAliases){page.conceptAliases=null;delete page.otherAliases;}
   }
   backingFingerprint(){
     const bins=this.referencedBins().sort().map(id=>[id,this.bins.get(id)?.size]);
@@ -499,7 +533,7 @@ export class KnowledgeArchive {
         const EndColumn=rawBytes<65536&&ends.every(end=>Number.isSafeInteger(end)&&end>=0&&end<=0xffff)
           ?Uint16Array:Uint32Array;
         this.pages.set(id,{binId,offset,length,rawBytes,checksum,ends:new EndColumn(ends),endsChecksum,
-          concepts:new Array(ends.length),activeBits:new Uint8Array(activeBits)});
+          conceptAliases:new Uint16Array(ends.length),activeBits:new Uint8Array(activeBits)});
         this.pageRefs.set(id,0);this.pageCounts.set(id,ends.length);}
       this.nextPageId=Math.max(this.nextPageId,id+1);
     }
@@ -518,9 +552,20 @@ export class KnowledgeArchive {
       const rowId=store.rows[i],page=this.pages.get(rowId),offset=store.offsets[i];
       if(!page||!Number.isInteger(offset)||offset<0||offset>=page.ends.length||legacy&&legacyPages.get(rowId)[offset]!==store.concepts.at(i)||
         Boolean(page.activeBits[offset>>3]&(1<<(offset&7)))!==store.active[i]||!Number.isSafeInteger(store.sourceCounts[i])||store.sourceCounts[i]<0)throw new Error('knowledge_index_record_mismatch');
-      if(page.concepts){
-        if(Object.hasOwn(page.concepts,offset)&&page.concepts[offset]!==store.concepts.at(i))throw new Error('knowledge_index_record_mismatch');
-        page.concepts[offset]=store.concepts.at(i);
+      if(page.conceptAliases){
+        // Zero marks an unclaimed offset. The shifted dictionary code retains
+        // both null and undefined as exact aliases across citizens.
+        const code=store.concepts.readCode(i)+1,prior=page.conceptAliases[offset];
+        if(prior&&(prior!==code||code===2&&page.otherAliases?.get(offset)!==store.concepts.at(i)))
+          throw new Error('knowledge_index_record_mismatch');
+        if(!prior){
+          if(code>0xffff&&page.conceptAliases instanceof Uint16Array)page.conceptAliases=Uint32Array.from(page.conceptAliases);
+          page.conceptAliases[offset]=code;
+          if(code===2){
+            const value=store.concepts.at(i);
+            if(value!==undefined){page.otherAliases??=new Map();page.otherAliases.set(offset,value);}
+          }
+        }
       }else if(this.readPage(rowId)[offset]?.concept!==store.concepts.at(i))throw new Error('knowledge_index_record_mismatch');
       this.pageRefs.set(rowId,this.pageRefs.get(rowId)+1);
       store.sourceCount+=store.sourceCounts[i];if(store.active[i]){store.activeCount++;

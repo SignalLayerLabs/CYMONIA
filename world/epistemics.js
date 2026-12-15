@@ -1,6 +1,6 @@
 import {shareLearnedEvidence} from './evidence-pool.js';
 import {recordMemory} from './memory.js';
-import {knowledgeStorage} from './knowledge-storage.js';
+import {archivedEntityMembership,knowledgeStorage} from './knowledge-storage.js';
 import {CompactStringIndex} from './compact-string-index.js';
 const knowledgeIndexes=new WeakMap();
 const entityIndexes=new WeakMap();
@@ -8,6 +8,8 @@ export function releaseEntityLookup(citizen){entityIndexes.delete(citizen.knownE
 export function remembersEntity(citizen,entityId){
   const entries=citizen.knownEntityIds;
   if(!Array.isArray(entries))return false;
+  const archived=archivedEntityMembership(entries);
+  if(archived)return archived(entityId);
   let index=entityIndexes.get(entries);
   if(!index||entries.length<index.length){
     index={length:0,ids:new CompactStringIndex(entries,entries.length)};

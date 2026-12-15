@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {KnowledgeArchive,knowledgeColumnBatch} from '../worker/src/knowledge-archive.js';
 import {encodeWorldSnapshotParts,decodeSnapshot,decodeWorldSnapshot} from '../worker/src/persistence.js';
 import {sqliteStorage,wake} from './helpers/sovereign-sqlite.mjs';
+import {remembersEntity} from '../world/epistemics.js';
 
 const mode='shared-indices-v1';
 async function packed(world,options={}){
@@ -115,7 +116,15 @@ test('large personal entity lists use compact columns and keep array membership 
   const citizen=instance.world.citizens[0],other=instance.world.citizens[1];
   assert.ok(knowledgeColumnBatch(citizen.knownEntityIds),'mature lists use bounded checkpoint columns');
   const initial=[...citizen.knownEntityIds],privateId='private-new-entity';
+  assert.equal(remembersEntity(citizen,initial[0]),true);
+  assert.equal(remembersEntity(citizen,privateId),false);
   assert.equal(citizen.knownEntityIds.push(privateId),initial.length+1);
+  assert.equal(remembersEntity(citizen,privateId),true);
+  assert.equal(remembersEntity(other,privateId),false);
+  citizen.knownEntityIds[initial.length]='replacement';
+  assert.equal(remembersEntity(citizen,privateId),false);
+  assert.equal(remembersEntity(citizen,'replacement'),true);
+  citizen.knownEntityIds[initial.length]=privateId;
   assert.equal(citizen.knownEntityIds.at(-1),privateId);
   assert.deepEqual(citizen.knownEntityIds.slice(-2),[initial.at(-1),privateId]);
   assert.equal(citizen.knownEntityIds.includes(privateId,-1),true);
@@ -124,6 +133,8 @@ test('large personal entity lists use compact columns and keep array membership 
   await instance.persist();
   const {instance:restored}=await wake(storage);
   assert.deepEqual([...restored.world.citizens[0].knownEntityIds],[...initial,privateId]);
+  assert.equal(remembersEntity(restored.world.citizens[0],privateId),true);
+  assert.equal(remembersEntity(restored.world.citizens[1],privateId),false);
   assert.equal(restored.world.citizens[1].knownEntityIds.includes(privateId),false);
 });
 

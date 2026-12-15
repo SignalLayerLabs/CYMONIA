@@ -2,10 +2,13 @@
 // The Worker may persist these adapters as immutable compressed archive
 // references; only that explicitly selected private checkpoint codec differs.
 const stores=new WeakMap(),views=new WeakMap();
+const entityMemberships=new WeakMap();
 export function bindKnowledgeStorage(array,store){stores.set(array,store);return array;}
 export function knowledgeStorage(array){return stores.get(array)||null;}
 export function bindKnowledgeView(view,read){views.set(view,read);return view;}
 export function knowledgeSnapshotValue(value){return views.get(value)?.()??value;}
+export function bindEntityMembership(array,has){entityMemberships.set(array,has);}
+export function archivedEntityMembership(array){return entityMemberships.get(array);}
 export function activeKnowledgeCount(citizen){
   const store=knowledgeStorage(citizen.knowledge);
   return store?store.activeCount:citizen.knowledge.filter(k=>k.active!==false).length;

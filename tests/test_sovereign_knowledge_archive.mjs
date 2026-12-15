@@ -242,7 +242,7 @@ test('cold recovery releases duplicate page concepts and still validates exporte
   await instance.persist({forceSeal:true});
   const {instance:restored}=await wake(storage),archive=restored.knowledgeArchive;
   assert.ok(archive.pages.size>0);
-  assert.ok([...archive.pages.values()].every(page=>page.concepts==null),
+  assert.ok([...archive.pages.values()].every(page=>page.conceptAliases==null),
     'the same concept column should not live in both a citizen and its physical pages');
   const saved=await import('../worker/src/persistence.js');
   const encoded=await saved.encodeWorldSnapshotParts(restored.world);
