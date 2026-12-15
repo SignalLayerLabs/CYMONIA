@@ -1171,7 +1171,6 @@ export class SovereignWorld {
           compactLedger(this.world,HOT_LEDGER_EVENTS);
           progress.trimmedMemories+=step.trimmedMemories;
         }
-        progress.lagWorldMinutes=Math.max(0,worldMinuteAt(this.world,Date.now())-this.world.clock.worldMinute);
       }
       this.pendingAdvanceTarget=this.world.clock.worldMinute<progress.advanceTargetWorldMinute?progress.advanceTargetWorldMinute:null;
       this.registerCitizenEvidence();
@@ -1184,13 +1183,9 @@ export class SovereignWorld {
       );
 
       const minutesSinceCheckpoint=this.world.clock.worldMinute-lastPersisted;
-      const checkpointInterval=this.checkpointIntervalWorldMinutes();
-      // Repeated full snapshots can take longer than the small batch of
-      // physics they publish. A late mature world can use another bounded
-      // interval to catch up before paying for the next full snapshot.
-      const catchingUp=deferCheckpoint&&this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT&&
-        progress.lagWorldMinutes>ALARM_MAX_ADVANCE_WORLD_MINUTES&&minutesSinceCheckpoint<2*checkpointInterval;
-      const checkpointDue=minutesSinceCheckpoint>=checkpointInterval&&!catchingUp;
+      // The write-budget interval already accounts for mature snapshot size.
+      // Publish on that cadence even during catch-up so progress stays durable.
+      const checkpointDue=minutesSinceCheckpoint>=this.checkpointIntervalWorldMinutes();
 
       const forceSeal=Boolean(progress.recovered||progress.trimmedMemories);
       let cognitionChanged=false;
