@@ -2,7 +2,6 @@ import {bindEntityMembership,bindKnowledgeStorage,bindKnowledgeView} from '../..
 import {hash32} from '../../world/rng.js';
 import {deflateSync,inflateSync} from './vendor/fflate.js';
 import {archiveDigest} from './archive-digest.js';
-import {CompactStringIndex} from '../../world/compact-string-index.js';
 
 const PAGE_UNITS=65536,CACHE_UNITS=524288,DIRTY_UNITS=524288;
 const BACKING_BYTES=32*1024*1024;
@@ -69,7 +68,8 @@ function indexColumn(source=[],boolean=false,minimumBytes=2,encode=null){
     }
   });
   columnStorage.set(column,{batch,bytes:()=>data.byteLength,read:index=>index<length?read(index):undefined,
-    includes:(value,fromIndex)=>data.subarray(0,length).includes(value,fromIndex)});
+    includes:(value,fromIndex)=>data.subarray(0,length).includes(value,fromIndex),
+    indexOf:(value,fromIndex)=>data.subarray(0,length).indexOf(value,fromIndex)});
   return column;
 }
 
@@ -97,6 +97,7 @@ class SharedStringColumn {
     this.other=new Map();
     this.codes=indexColumn(source,false,2,(value,index)=>this.encode(value,index));
     this.readCode=columnStorage.get(this.codes).read;
+    this.indexOfCode=columnStorage.get(this.codes).indexOf;
   }
   get length(){return this.codes.length;}
   get byteLength(){return columnStorage.get(this.codes).bytes();}
@@ -128,34 +129,44 @@ class SharedStringColumn {
   }
 }
 
+// Sparse pages keep membership private to the citizen and use a single bit
+// per interned code. Record ordering lives only in the canonical columns.
+class CodeMembership {
+  pages=new Map();
+  has(code){
+    const bit=code&1023;
+    return Boolean(this.pages.get(code>>>10)?.[bit>>>5]&(1<<(bit&31)));
+  }
+  set(code,present){
+    const page=code>>>10,bit=code&1023;
+    let bits=this.pages.get(page);
+    if(!bits){
+      if(!present)return;
+      bits=new Uint32Array(32);this.pages.set(page,bits);
+    }
+    if(present)bits[bit>>>5]|=1<<(bit&31);else bits[bit>>>5]&=~(1<<(bit&31));
+  }
+}
+
 function compactEntityList(archive,values){
   // Live membership appends IDs and keeps the existing ordered array reads.
   const column=new SharedStringColumn(archive,values,false),read=i=>column.at(i);
   const includesCode=columnStorage.get(column.codes).includes;
   let membership=null;
-  // Sparse pages keep membership private to this citizen. They need one bit
-  // per dictionary code, while the column still provides ordered array reads.
-  const remember=code=>{
-    const page=code>>>10,bit=code&1023;
-    let bits=membership.get(page);
-    if(!bits){bits=new Uint32Array(32);membership.set(page,bits);}
-    bits[bit>>>5]|=1<<(bit&31);
-  };
   const has=value=>{
     const code=value===null?0:archive.columnStringCodes.get(value);
     if(code===undefined)return typeof value!=='string'&&Array.prototype.includes.call(list,value);
     if(!membership){
-      membership=new Map();
-      for(let i=0;i<column.length;i++)remember(column.readCode(i));
+      membership=new CodeMembership();
+      for(let i=0;i<column.length;i++)membership.set(column.readCode(i),true);
     }
-    const bit=code&1023;
-    return Boolean(membership.get(code>>>10)?.[bit>>>5]&(1<<(bit&31)));
+    return membership.has(code);
   };
   const append=(...incoming)=>{
     for(const entry of incoming){
       const index=column.length;
       column.set(index,entry);
-      if(membership)remember(column.readCode(index));
+      membership?.set(column.readCode(index),true);
     }
     return column.length;
   };
@@ -436,7 +447,7 @@ export class KnowledgeArchive {
     if(dropLookupIndexes){
       this.entityMatchCache.clear();this.entityMatchIndices=0;
       for(const store of this.stores){
-        store.lookupIndex=null;
+        store.conceptMembership=null;
         store.views.clear();
         store.entityCache.clear();store.entityCacheIndices=0;
       }
@@ -540,8 +551,7 @@ export class KnowledgeArchive {
     const n=saved.concepts.length;
     for(const field of ['active','entities','rows','offsets','sourceCounts'])if(!Array.isArray(saved[field])||saved[field].length!==n)throw new Error('knowledge_index_invalid');
     store.concepts=new SharedStringColumn(this,saved.concepts);
-    const lookupIndex=citizen.alive===false?null:new CompactStringIndex(store.concepts,n);
-    store.lookupIndex=lookupIndex;
+    store.conceptMembership=null;
     store.entities=new SharedStringColumn(this,saved.entities);
     store.rows=indexColumn(saved.rows);
     store.offsets=indexColumn(saved.offsets);
@@ -568,8 +578,8 @@ export class KnowledgeArchive {
         }
       }else if(this.readPage(rowId)[offset]?.concept!==store.concepts.at(i))throw new Error('knowledge_index_record_mismatch');
       this.pageRefs.set(rowId,this.pageRefs.get(rowId)+1);
-      store.sourceCount+=store.sourceCounts[i];if(store.active[i]){store.activeCount++;
-        if(lookupIndex&&!lookupIndex.has(store.concepts.at(i)))lookupIndex.set(store.concepts.at(i),i);}
+      store.sourceCount+=store.sourceCounts[i];
+      if(store.active[i])store.activeCount++;
     }
     this.stores.add(store);this.citizenStores.set(citizen,store);citizen.knowledge=store.array;return store.array;
   }
@@ -616,7 +626,7 @@ export class KnowledgeArchive {
 class ArchivedKnowledge {
   constructor(archive){
     this.archive=archive;this.concepts=new SharedStringColumn(archive);this.active=indexColumn([],true);this.entities=new SharedStringColumn(archive);
-    this.rows=indexColumn();this.offsets=indexColumn();this.lookupIndex=new CompactStringIndex(this.concepts);this.fallbackIds=new Map();this.dirty=new Map();
+    this.rows=indexColumn();this.offsets=indexColumn();this.conceptMembership=new CodeMembership();this.fallbackIds=new Map();this.dirty=new Map();
     this.activeCount=0;this.sourceCount=0;this.sourceCounts=indexColumn([],false,1);this.views=new Map();
     this.entityCache=new Map();this.entityCacheIndices=0;
     const store=this;
@@ -672,8 +682,7 @@ class ArchivedKnowledge {
   indexEntry(index,entry){
     const was=this.active[index],concept=this.concepts.at(index);
     const oldEntities=this.entities.at(index);
-    const lookupIndex=this.lookupIndex,wasIndexed=lookupIndex?.get(concept)===index;
-    if(wasIndexed)lookupIndex.delete(concept);
+    const oldCode=this.concepts.readCode(index);
     if(was)this.activeCount--;
     this.concepts.set(index,entry.concept);this.active[index]=entry.active!==false;
     if(!entry.concept&&entry.id)this.fallbackIds.set(index,this.archive.internIndexString(entry.id));else this.fallbackIds.delete(index);
@@ -689,14 +698,10 @@ class ArchivedKnowledge {
     const sources=entry.provenance?.length||0;
     this.sourceCount+=sources-(this.sourceCounts[index]||0);this.sourceCounts[index]=sources;
     if(this.active[index])this.activeCount++;
-    if(wasIndexed){
-      if(concept!==entry.concept||!this.active[index]){
-        for(let i=0;i<this.concepts.length;i++)if(this.concepts.at(i)===concept&&this.active[i]){
-          lookupIndex.set(concept,i);break;
-        }
-      }
-    }
-    if(lookupIndex&&this.active[index]&&(!lookupIndex.has(entry.concept)||index<lookupIndex.get(entry.concept)))lookupIndex.set(this.concepts.at(index),index);
+    const newCode=this.concepts.readCode(index);
+    if(this.conceptMembership&&was&&oldCode!==1&&(oldCode!==newCode||!this.active[index]))
+      this.conceptMembership.set(oldCode,this.firstActiveConcept(oldCode,concept)!==-1);
+    if(this.active[index]&&newCode!==1)this.conceptMembership?.set(newCode,true);
   }
   raw(index){
     const pending=this.dirty.get(index);if(pending)return pending.entry;
@@ -705,23 +710,37 @@ class ArchivedKnowledge {
       throw new Error('knowledge_page_record_mismatch');
     return entry;
   }
-  conceptIndex(){
-    if(this.lookupIndex)return this.lookupIndex;
-    // The ordered canonical columns are sufficient to reconstruct lookups.
-    // Preserve the first active occurrence even for a legacy duplicate.
-    const index=new CompactStringIndex(this.concepts,this.activeCount);
-    for(let i=0;i<this.concepts.length;i++){
-      const concept=this.concepts.at(i);
-      if(this.active[i]&&!index.has(concept))index.set(concept,i);
+  conceptCode(concept){
+    return typeof concept==='string'?this.archive.columnStringCodes.get(concept):concept===null?0:1;
+  }
+  firstActiveConcept(code,concept){
+    const readActive=columnStorage.get(this.active).read;
+    for(let i=this.concepts.indexOfCode(code,0);i!==-1;i=this.concepts.indexOfCode(code,i+1)){
+      if(!readActive(i))continue;
+      const value=code===1?this.concepts.at(i):concept;
+      if(value===concept||Number.isNaN(value)&&Number.isNaN(concept))return i;
     }
-    return this.lookupIndex=index;
+    return -1;
   }
   lookup(concept){
-    const index=this.conceptIndex().get(concept);
-    if(index===undefined)return null;
-    return this.view(index);
+    const code=this.conceptCode(concept);
+    if(code===undefined||code!==1&&!this.hasConceptCode(code,concept))return null;
+    const index=this.firstActiveConcept(code,concept);
+    return index===-1?null:this.view(index);
   }
-  has(concept){return this.conceptIndex().has(concept);}
+  has(concept){
+    const code=this.conceptCode(concept);
+    return code!==undefined&&this.hasConceptCode(code,concept);
+  }
+  hasConceptCode(code,concept){
+    if(code===1)return this.firstActiveConcept(code,concept)!==-1;
+    if(!this.conceptMembership){
+      this.conceptMembership=new CodeMembership();
+      const readActive=columnStorage.get(this.active).read;
+      for(let i=0;i<this.concepts.length;i++)if(readActive(i))this.conceptMembership.set(this.concepts.readCode(i),true);
+    }
+    return this.conceptMembership.has(code);
+  }
   anyConcept(concept){
     for(let i=0;i<this.concepts.length;i++)if((this.concepts.at(i)||this.fallbackIds.get(i))===concept)return true;
     return false;

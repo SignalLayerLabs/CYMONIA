@@ -50,13 +50,13 @@ test('canonical encoding releases disposable read caches after durable bin stagi
   const first=instance.world.citizens[0].knowledge[0];assert.equal(first.provenance[0].eventId,'original:0');
   assert.ok(instance.knowledgeArchive.binCacheBytes>0);
   const store=knowledgeStorage(instance.world.citizens[0].knowledge);
-  assert.ok(store.lookupIndex);
+  assert.ok(store.conceptMembership);
   instance.lastSnapshotChunkCount=31;
   await instance.persist({forceSeal:true});
   assert.equal(instance.knowledgeArchive.binCacheBytes,0);
   assert.equal(instance.knowledgeArchive.cachedCodeUnits,0);
   assert.equal(instance.knowledgeArchive.serializedCodeUnits,0);
-  assert.equal(store.lookupIndex,null);
+  assert.equal(store.conceptMembership,null);
   assert.ok(store.has('cache-proof:2999'),'concept lookup is reconstructed from the durable columns');
   assert.equal(instance.world.citizens[0].knowledge[2999].provenance[0].eventId,'original:2999');
   const {instance:r}=await wake(storage);assert.equal(r.world.citizens[0].knowledge[0].provenance[0].eventId,'original:0');
