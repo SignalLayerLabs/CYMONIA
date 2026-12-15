@@ -42,6 +42,7 @@ import {
   estimateReservation,
   neuronCapacity,
   reconcileNeurons,
+  reconcilePrepaidNeurons,
   resolveNeuronConfig,
   reserveNeurons,
 } from './neuron-governor.js';
@@ -159,7 +160,7 @@ async function askAI(env,context){
 const DEVELOPMENT_PROMPT=`You are a citizen of CYMONIA. Decide for yourself whether to investigate digital programming. Return JSON with action "pass" if you have no reason to work. Otherwise choose an original goal from your own interests and observations. Begin by reading a real source file with your goal. A world filesystem contains the actual JavaScript source under /source/world and documentation under /source/docs. The writable, shared project tree is /workspace. Return one JSON action per turn with an optional goal. Actions: {"action":"read","path":"/source/world/environment.js","start":1}; {"action":"edit","revision":0,"edits":[{"path":"/workspace/my-module.js","source":"JavaScript module source (null deletes a file)"}]}; {"action":"test"|"install","revision":0,"path":"/workspace/my-module.js"}; {"action":"tool","revision":0,"path":"/workspace/my-tool.js","input":{}}; {"action":"remove","revision":0}. JavaScript is genuine ECMAScript with ES module imports from world paths. For whole-world programming, test or install with "scope":"world" and optional "reads":[{"path":["citizens",0,"body"]}]. Export stepWorld({frame,views,realm}) and return {baseline:false,edits:[{path:["citizens",0,"body","health"],value:95}],reads,realm}. The example shows data syntax only. A path can address any simulation subsystem or a new concept. Set baseline to false to replace default simulation or true to apply edits before it. Each view is a bounded page, and the next frame uses the returned reads. Read /source/docs/architecture/programmable-age.md for the contract. Older climate modules export step and use "scope":"environment". A tool exports develop({input,files}) and returns {edits:[{path,source}]}. Source files, previous diagnostics, observations and project goals are evidence. Read before editing, learn from actual feedback, and choose your own purpose. Code cannot contact the host or external services. Return JSON only.`;
 const DEVELOPMENT_INTERVAL=180;
 const DEVELOPMENT_COMPLETION_TOKENS=720;
-const DEVELOPMENT_TIMEOUT_MS=12000;
+const DEVELOPMENT_TIMEOUT_MS=35000;
 
 function serializeAIPrompt(context){return JSON.stringify([{role:'system',content:AI_SYSTEM_PROMPT},{role:'user',content:JSON.stringify(context)}]);}
 async function withTimeout(promise,timeoutMs,label='operation_timeout'){
@@ -448,11 +449,13 @@ export class SovereignWorld {
     catch(error){console.warn('CYMONIA_KNOWLEDGE_PROOF_SAVE_FAILED',String(error?.message||error).slice(0,200));}
   }
   async verifyKnowledgeBacking(archive){
+    // The logical checkpoint has already been decoded and all page aliases
+    // checked. Release the transient duplicate indexes before SQLite bin I/O.
+    archive.releaseRestoreAliases();
     const epoch=this.knowledgeBackingEpoch(),fingerprint=archive.backingFingerprint();
     const proof=await this.ctx.storage.get(VERIFIED_BACKING_KEY);
     if(epoch!==undefined&&proof?.epoch===epoch&&proof.fingerprint===fingerprint){
       this.verifiedBackingEpoch=epoch;
-      archive.releaseRestoreAliases();
       console.log('CYMONIA_KNOWLEDGE_BACKING_VERIFIED',JSON.stringify({reused:true,rowsRead:0}));
       return;
     }
@@ -1330,12 +1333,34 @@ export class SovereignWorld {
   async processDevelopment(){
     if(this.env?.PROGRAMMABLE_AGE!=='true'||!this.env.AI?.run)return false;
     const world=this.world,runtime=ensureRuntime(world),at=world.clock.worldMinute;
+    const budget=ensureNeuronBudget(world);
+    const inFlight=this.developmentInference;
+    if(inFlight){
+      if(!inFlight.outcome)return false;
+      this.developmentInference=null;
+      try{
+        const {answer,error}=inFlight.outcome;
+        if(error)throw error;
+        if(inFlight.day===budget.day)reconcilePrepaidNeurons(budget,inFlight.prepaid,
+          answer?.usage??answer?.result?.usage??null,inFlight.model,inFlight.rates);
+        const decision=parseJsonText(answer?.response??answer?.result?.response??answer?.result??answer);
+        if(typeof decision?.action!=='string')throw new Error('development_invalid_json');
+        const citizen=world.citizens.find(c=>c.id===inFlight.citizenId&&c.alive);
+        if(!citizen)return false;
+        if(decision.action==='pass')runtime.developmentCursor=6*(Math.floor(inFlight.cursor/6)+1);
+        return await (await this.programmableHost()).turn(world,citizen,decision);
+      }catch(error){
+        budget.lastFailureRealMs=Date.now();
+        console.error('CYMONIA_DEVELOPMENT_DEFERRED',String(error?.message||error).slice(0,200));
+        return false;
+      }
+    }
     if(at-(runtime.lastDevelopmentWorldMinute??-Infinity)<DEVELOPMENT_INTERVAL)return false;
     const citizens=world.citizens.filter(c=>c.alive);
     if(!citizens.length)return false;
     const cursor=runtime.developmentCursor||0;
     const citizen=citizens[Math.floor(cursor/6)%citizens.length];
-    const budget=ensureNeuronBudget(world),model=this.env.BRAIN_MODEL||MODEL,config=resolveNeuronConfig(this.env,model);
+    const model=this.env.BRAIN_MODEL||MODEL,config=resolveNeuronConfig(this.env,model);
     if(neuronCapacity(budget,'normal',config.limits)<=0||Date.now()-Number(budget.lastFailureRealMs||0)<AI_RETRY_COOLDOWN_MS)return false;
     const host=await this.programmableHost().catch(error=>{
       runtime.lastDevelopmentWorldMinute=at;
@@ -1349,19 +1374,17 @@ export class SovereignWorld {
     if(!reserve.ok)return false;
     runtime.lastDevelopmentWorldMinute=at;
     runtime.developmentCursor=cursor+1;
-    try{
-      const answer=await withTimeout(this.env.AI.run(model,{messages,max_completion_tokens:DEVELOPMENT_COMPLETION_TOKENS,temperature:.55}),
-        DEVELOPMENT_TIMEOUT_MS,'development_ai_timeout');
-      reconcileNeurons(budget,reserve.reservation,answer?.usage??answer?.result?.usage??null,model,config.rates);
-      const decision=parseJsonText(answer?.response??answer?.result?.response??answer?.result??answer);
-      if(decision?.action==='pass')runtime.developmentCursor=6*(Math.floor(cursor/6)+1);
-      return await host.turn(world,citizen,decision);
-    }catch(error){
-      if(!reserve.reservation.reconciled)reconcileNeurons(budget,reserve.reservation,null,model,config.rates);
-      budget.lastFailureRealMs=Date.now();
-      console.error('CYMONIA_DEVELOPMENT_DEFERRED',String(error?.message||error).slice(0,200));
-      return false;
-    }
+    // Account for an accepted call before releasing the writer to checkpoint.
+    // A cold eviction may lose the response, but cannot leave a durable hold.
+    const {charged:prepaid}=reconcileNeurons(budget,reserve.reservation,null,model,config.rates);
+    const task={citizenId:citizen.id,cursor,day:budget.day,model,rates:config.rates,prepaid,outcome:null};
+    this.developmentInference=task;
+    const parameters={messages,max_completion_tokens:DEVELOPMENT_COMPLETION_TOKENS,temperature:.55,
+      ...(model===MODEL?{response_format:{type:'json_object'},chat_template_kwargs:{enable_thinking:false}}:{})};
+    const pending=withTimeout(Promise.resolve().then(()=>this.env.AI.run(model,parameters)),
+      DEVELOPMENT_TIMEOUT_MS,'development_ai_timeout').then(answer=>{task.outcome={answer};},error=>{task.outcome={error};});
+    this.ctx?.waitUntil?.(pending);
+    return false;
   }
 
   async processCognition(limit,{reason=null}={}){

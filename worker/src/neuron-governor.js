@@ -125,3 +125,13 @@ export function reconcileNeurons(budget,reservation,usage,model,rates=MODEL_NEUR
   budget.lastAccountingWarning=warning;
   return {charged,warning};
 }
+
+export function reconcilePrepaidNeurons(budget,prepaid,usage,model,rates=MODEL_NEURON_RATES){
+  const parsed=findUsage(usage),rate=modelRate(model,rates);
+  if(!parsed||!rate||!finiteNonNegative(rate.inputPerMillion)||!finiteNonNegative(rate.outputPerMillion))return;
+  const charged=neuronCost(parsed.promptTokens,parsed.completionTokens,rate);
+  budget.usedNeurons=precise(Math.max(0,budget.usedNeurons-prepaid+charged));
+  budget.promptTokens+=parsed.promptTokens;
+  budget.completionTokens+=parsed.completionTokens;
+  budget.lastAccountingWarning=null;
+}
