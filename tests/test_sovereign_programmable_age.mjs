@@ -9,6 +9,7 @@ import {advanceWorldWithGuest} from '../worker/src/index.js';
 import {loadMachine} from '../worker/src/vendor/quickjs.js';
 import {sqliteStorage,wake} from './helpers/sovereign-sqlite.mjs';
 import {decodeWorldSnapshot,encodeWorldSnapshotParts} from '../worker/src/persistence.js';
+import {applyWorldEdits,normalizeWorldResult} from '../world/world-kernel.js';
 
 const wasm=new WebAssembly.Module(readFileSync(new URL('../worker/src/vendor/quickjs.wasm',import.meta.url)));
 const machine=await loadMachine(wasm);
@@ -20,6 +21,49 @@ const sourceFiles={
 const host=createProgrammableHost(machine,sourceFiles,'source-fixture');
 const edit=(revision,path,source)=>({action:'edit',revision,edits:[{path,source}]});
 const step=(world,from,to)=>host.stepEnvironment(world,from,to,advanceEnvironment);
+
+test('whole-world edits can remove and append compact membership without changing failed trials',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),world=instance.world,citizen=world.citizens[0];
+  citizen.knownEntityIds=Array.from({length:600},(_,i)=>'known:'+i);
+  instance.registerCitizenEvidence();
+  const original=citizen.knownEntityIds;
+  const edits=normalizeWorldResult({baseline:false,edits:[
+    {path:['citizens',0,'knownEntityIds',600],value:'new'},
+    {path:['citizens',0,'knownEntityIds',12],remove:true},
+  ]}).edits;
+  assert.throws(()=>applyWorldEdits(world,[...edits,{path:['citizens',0,'body'],value:null}]),/Citizen record/);
+  assert.equal(citizen.knownEntityIds,original);
+  assert.equal(citizen.knownEntityIds.length,600);
+  applyWorldEdits(world,edits);
+  assert.ok(citizen.knownEntityIds.includes('new'));
+  assert.ok(!citizen.knownEntityIds.includes('known:12'));
+});
+
+test('waiting for a voluntary development decision does not block canonical persistence',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  let respond;
+  const model=new Promise(resolve=>{respond=resolve;});
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',AI:{run:()=>model}});
+  const pending=[];
+  instance.ctx.waitUntil=work=>pending.push(work);
+  instance.programmableHost=async()=>host;
+  const world=instance.world;
+  assert.equal(await instance.processDevelopment(),false);
+  assert.equal(pending.length,1);
+  assert.equal(world.runtime.neuronBudget.reservedNeurons,0);
+  assert.equal(world.runtime.neuronBudget.calls,1);
+  await instance.persist({forceSeal:true});
+  assert.equal(world.programmableAge,undefined);
+  respond({response:{action:'read',path:sourcePath,goal:'Understand how the valley loses heat'},
+    usage:{prompt_tokens:100,completion_tokens:40}});
+  await pending[0];
+  assert.equal(await instance.processDevelopment(),true);
+  assert.equal(world.runtime.neuronBudget.calls,1);
+  assert.equal(world.runtime.neuronBudget.promptTokens,100);
+  assert.equal(world.runtime.neuronBudget.completionTokens,40);
+  assert.equal(world.programmableAge.journal.at(-1).type,'SOFTWARE_SOURCE_READ');
+});
 
 test('the real JavaScript engine isolates the host, loads modules and interrupts runaway execution',()=>{
   const files={

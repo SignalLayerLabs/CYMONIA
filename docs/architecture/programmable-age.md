@@ -24,7 +24,7 @@ To supply the world's appearance, write `presentation.frame` with integer `width
 
 Existing climate installations use `step({environment, realm, frame, resources})` and return `{environment, realm}`. The installation pins workspace imports to its revision and bundled source imports are recorded as loaded. Another citizen can install a different revision or remove the installation. Temporary executor outages allow the baseline to run and leave the installation available for retry.
 
-A spontaneous development turn uses a separately budgeted request in the existing checkpoint cycle. It presents observations, available source, shared projects, and previous execution results. An inhabitant may pass. Costs pass through the existing neuron governor. The configuration switch is `PROGRAMMABLE_AGE`.
+A voluntary development turn presents observations, available source, shared projects, and previous execution results. An inhabitant may pass. Model requests run while the simulation and its checkpoints continue. The neuron governor charges an estimate when a request starts and reconciles the reported usage when its response is consumed. The configuration switch is `PROGRAMMABLE_AGE`.
 
 The Observer displays projects, commits, program source, errors, installs, and executed effects from confirmed checkpoints. Source is retrieved by hash from the committed snapshot. Infrastructure errors remain in host logs. Guest compilation and runtime errors are part of the civilization's development history.
 

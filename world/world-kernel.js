@@ -123,8 +123,9 @@ function compatible(before,next){
   return typeof before===typeof next;
 }
 
-function writeEdit(world,{path,value,remove},undo){
-  const last=path.at(-1),parent=at(world,path.slice(0,-1));
+function writeEdit(world,{path,value,remove},undo,detachedLists){
+  const last=path.at(-1);
+  let parent=at(world,path.slice(0,-1));
   if(!container(parent)||knowledgeStorage(parent))throw new Error('Replace a knowledge list or choose a regular world record');
   if(containsHostBinding(world,path))throw new Error('Keep external account bindings intact');
   if(path[0]==='citizens'&&(path.length<=2||path[2]==='kind')&&!remove){
@@ -145,6 +146,15 @@ function writeEdit(world,{path,value,remove},undo){
   if(!remove&&exists&&Object.is(previous,value))return false;
   if(!remove&&exists&&!compatible(previous,value)&&path.length===1)
     throw new Error('Keep the top-level world data shape compatible with the Observer');
+  if(path[0]==='citizens'&&path[2]==='knownEntityIds'&&path.length===4&&Array.isArray(parent)&&!detachedLists.has(parent)){
+    // Mature membership lists can use an append-only adapter. Edit a regular
+    // array once per transaction so an append or removal can be rolled back.
+    const citizen=world.citizens[path[1]],stored=parent;
+    parent=Array.from(stored);
+    detachedLists.add(parent);
+    citizen.knownEntityIds=parent;
+    undo.push(()=>{citizen.knownEntityIds=stored;});
+  }
   if(Array.isArray(parent)&&remove){
     Array.prototype.splice.call(parent,last,1);
     undo.push(()=>Array.prototype.splice.call(parent,last,0,previous));
@@ -203,9 +213,9 @@ function validateAdapter(world,edits){
 }
 
 export function applyWorldEdits(world,edits,{preview=false}={}){
-  const undo=[],changed=[];
+  const undo=[],changed=[],detachedLists=new WeakSet();
   try{
-    for(const edit of edits)if(writeEdit(world,edit,undo))changed.push(edit.path.map(String).join('.'));
+    for(const edit of edits)if(writeEdit(world,edit,undo,detachedLists))changed.push(edit.path.map(String).join('.'));
     validateAdapter(world,edits);
   }catch(error){
     for(let i=undo.length-1;i>=0;i--)undo[i]();

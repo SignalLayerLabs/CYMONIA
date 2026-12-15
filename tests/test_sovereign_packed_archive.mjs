@@ -132,6 +132,23 @@ test('cold recovery reuses proof of unchanged bins and rechecks bins after a sto
  await assert.rejects(wake(storage),/sovereign_world_snapshot_unavailable_below_clock_guard/);
 });
 
+test('cold recovery frees duplicate knowledge indexes before reading SQLite archive bodies',async t=>{
+ const storage=sqliteStorage();t.after(()=>storage.db.close());
+ const {instance}=await wake(storage);
+ instance.world.citizens[0].knowledge=entries(1800);
+ await instance.persist({forceSeal:true});
+ const {KnowledgeArchive}=await import('../worker/src/knowledge-archive.js');
+ const verify=KnowledgeArchive.prototype.verifyBacking;let checked=false;
+ t.mock.method(KnowledgeArchive.prototype,'verifyBacking',function(...args){
+  checked=true;
+  assert.ok(this.pages.size>0);
+  assert.ok([...this.pages.values()].every(page=>page.concepts==null));
+  return verify.apply(this,args);
+ });
+ await wake(storage);
+ assert.ok(checked);
+});
+
 test('exhausted Cloudflare read quota reports the next UTC reset',async t=>{
  t.mock.method(Date,'now',()=>Date.parse('2026-12-14T07:00:00Z'));
  const env={WORLD:{idFromName:()=>1,get:()=>({fetch:async()=>{

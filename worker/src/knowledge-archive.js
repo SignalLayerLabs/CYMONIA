@@ -285,6 +285,7 @@ export class KnowledgeArchive {
     return bytes;
   }
   async verifyBacking(yieldRuntime=async()=>{}){
+    this.releaseRestoreAliases();
     // Mature snapshots may reference thousands of small bins. Bound each
     // verification batch by rows and bytes without caching the cold archive.
     let batch=[],batchBytes=0;
@@ -305,7 +306,6 @@ export class KnowledgeArchive {
       batchBytes+=size;
     }
     if(batch.length)await verifyBatch();
-    this.releaseRestoreAliases();
   }
   releaseRestoreAliases(){
     // The duplicate concept columns only check aliasing during cold restore.
