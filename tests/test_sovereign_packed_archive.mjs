@@ -252,9 +252,9 @@ test('cold recovery defers dead citizens’ transient concept indexes without dr
  await instance.persist({forceSeal:true});
  const {instance:restored}=await wake(storage),loaded=restored.world.citizens[0];
  const store=knowledgeStorage(loaded.knowledge);
- assert.equal(store.lookupIndex,null,'inactive archive should not allocate a transient hash table on wake');
+ assert.equal(store.conceptMembership,null,'inactive archive should not allocate a transient index on wake');
  assert.equal(JSON.stringify(loaded.knowledge),JSON.stringify(knowledge));
- assert.equal(store.lookupIndex,null,'reading the archived records does not need the concept hash table');
+ assert.equal(store.conceptMembership,null,'reading the archived records does not need a concept index');
  assert.equal(store.lookup(knowledge[0].concept).provenance[0].eventId,'private:3');
  loaded.knowledge[3].active=false;
  assert.equal(store.lookup(knowledge[0].concept).provenance[0].eventId,'private:9');

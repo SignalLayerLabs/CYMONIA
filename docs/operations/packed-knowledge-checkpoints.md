@@ -382,8 +382,9 @@ quiet proof remain the release acceptance gates.
 Cold recovery uses temporary integer dictionaries to check whether multiple
 citizens refer to the same concept in a physical page. These dictionaries
 are released before reading the backing bins. Active knowledge flags and the
-private entity membership lookup use bitsets. The ordered entity lists and
-the checkpoint format are unchanged.
+private entity and concept membership lookups use bitsets. Concept record
+lookups use the ordered canonical integer column to find the first active
+match. The ordered lists and the checkpoint format are unchanged.
 
 
 ## Immediate cold CPU renewal
