@@ -408,6 +408,11 @@ replacement during the echo, a hung readiness request, bounded repeated replacem
 and preservation of the actual physical clock. Health explicitly reports whether
 cold CPU renewal is pending; stale-tick checks and all CI thresholds remain intact.
 
+The scheduler now sends independent requests every ten seconds. This keeps the
+normal spacing below the thirteen-second admission window for checkpoint work.
+Catch-up retains its existing bound, and the checkpoint and write budgets remain
+enforced by the canonical writer.
+
 
 All null-world rollback callers now share one recovery promise. Overlapping
 readiness heartbeats, the timer and mutation recovery cannot hydrate concurrent

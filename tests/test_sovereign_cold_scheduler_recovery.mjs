@@ -11,12 +11,12 @@ function fixture(t){
  const requests=[],waits=[];const env={WORLD:{idFromName:name=>name,get:()=>({fetch:async request=>{requests.push(request);return instance.fetch(request);}})}};
  return {instance,requests,waits,env,ctx:{waitUntil:p=>waits.push(p)}};
 }
-test('a recovered world gets a genuine post-decode CPU renewal before the next twenty-second slot',async t=>{
+test('a recovered world gets a genuine post-decode CPU renewal before the next scheduled slot',async t=>{
  const s=fixture(t);worker.scheduled({scheduledTime:60000},s.env,s.ctx);await flush();
- assert.equal(s.instance.awaitingColdCpuRenewal,false,'cold recovery must not wait another20s after decode');
+ assert.equal(s.instance.awaitingColdCpuRenewal,false,'cold recovery must renew immediately after decode');
  assert.equal(s.requests.length,2);assert.equal(s.requests[1].headers.get('x-cymonia-cpu-renewal'),'recovered-nonce');
  assert.equal(s.instance.world.clock.worldMinute,0,'renewal must not synthesize physics');
- t.mock.timers.tick(40000);await flush();await Promise.all(s.waits);assert.equal(s.requests.length,4,'warm slots retain one incoming request each');
+ t.mock.timers.tick(50000);await flush();await Promise.all(s.waits);assert.equal(s.requests.length,7,'warm slots retain one incoming request each');
 });
 test('an initializing world can await decode then renew without releasing a queued cold request',async t=>{
  const s=fixture(t);let release;const decoding=new Promise(r=>{release=r;});s.instance.ready=decoding;s.instance.initializing=true;
@@ -27,14 +27,14 @@ test('an initializing world can await decode then renew without releasing a queu
  assert.equal(s.instance.awaitingColdCpuRenewal,false);assert.equal(s.requests.length,3);
  assert.equal(s.requests[1].headers.get('x-cymonia-cpu-renewal'),null,'queued decode request must not carry the new challenge');
  assert.equal(s.requests[2].headers.get('x-cymonia-cpu-renewal'),'recovered-nonce');
- t.mock.timers.tick(40000);await flush();await Promise.all(s.waits);
+ t.mock.timers.tick(50000);await flush();await Promise.all(s.waits);
 });
 test('a second reset between challenge and echo is renewed with bounded genuine requests',async t=>{
  const s=fixture(t),get=s.env.WORLD.get;let reset=false;
  s.env.WORLD.get=()=>{const stub=get();return {fetch:async request=>{if(request.headers.get('x-cymonia-cpu-renewal')==='recovered-nonce'&&!reset){reset=true;s.instance.coldCpuRenewalToken='second-nonce';}return stub.fetch(request);}};};
  worker.scheduled({scheduledTime:60000},s.env,s.ctx);await flush();
  assert.equal(s.instance.awaitingColdCpuRenewal,false);assert.equal(s.requests.length,3);assert.equal(s.requests[2].headers.get('x-cymonia-cpu-renewal'),'second-nonce');
- t.mock.timers.tick(40000);await flush();await Promise.all(s.waits);
+ t.mock.timers.tick(50000);await flush();await Promise.all(s.waits);
 });
 
 test('decode spanning a Cron boundary still requires a post-ready request and resumes immediately',async t=>{
@@ -45,7 +45,7 @@ test('decode spanning a Cron boundary still requires a post-ready request and re
  assert.equal(s.instance.awaitingColdCpuRenewal,true,'queued initialization requests cannot count as post-decode renewal');
  s.instance.initializing=false;release();await flush();assert.equal(s.instance.awaitingColdCpuRenewal,false);
  const echoes=s.requests.filter(r=>r.headers.get('x-cymonia-cpu-renewal')==='boundary-nonce');assert.ok(echoes.length>0);
- assert.equal(s.instance.world.clock.worldMinute,0);t.mock.timers.tick(40000);await flush();await Promise.all(s.waits);
+ assert.equal(s.instance.world.clock.worldMinute,0);t.mock.timers.tick(50000);await flush();await Promise.all(s.waits);
 });
 test('a hung ready-wait request expires without delaying later independent scheduler slots',async t=>{
  const s=fixture(t),get=s.env.WORLD.get;let aborted=0;s.instance.initializing=true;
@@ -55,17 +55,19 @@ test('a hung ready-wait request expires without delaying later independent sched
   return stub.fetch(request);
  }};};
  worker.scheduled({scheduledTime:60000},s.env,s.ctx);await flush();assert.equal(s.instance.awaitingColdCpuRenewal,true);
- s.instance.initializing=false;t.mock.timers.tick(20000);await flush();assert.equal(s.instance.awaitingColdCpuRenewal,false);
- t.mock.timers.tick(20000);await flush();t.mock.timers.tick(5000);await flush();await Promise.all(s.waits);
- assert.equal(aborted,1);assert.equal(s.requests.length,5);assert.equal(s.instance.world.clock.worldMinute,0);
+ s.instance.initializing=false;t.mock.timers.tick(10000);await flush();assert.equal(s.instance.awaitingColdCpuRenewal,false);
+ for(let i=0;i<4;i++){t.mock.timers.tick(10000);await flush();}
+ await Promise.all(s.waits);
+ assert.equal(aborted,1);assert.equal(s.requests.length,8);assert.equal(s.instance.world.clock.worldMinute,0);
 });
 test('repeated replacement cannot create an unbounded challenge retry loop',async t=>{
  const s=fixture(t),get=s.env.WORLD.get;let resets=0;
  s.env.WORLD.get=()=>{const stub=get();return {fetch:request=>{if(request.headers.get('x-cymonia-cpu-renewal'))s.instance.coldCpuRenewalToken=`replacement:${++resets}`;return stub.fetch(request);}};};
  worker.scheduled({scheduledTime:60000},s.env,s.ctx);const rejected=assert.rejects(Promise.all(s.waits),/scheduled_world_heartbeat_unavailable/);await flush();
  assert.equal(s.requests.length,3);assert.equal(s.instance.awaitingColdCpuRenewal,true);
- t.mock.timers.tick(20000);await flush();t.mock.timers.tick(20000);await flush();await rejected;
- assert.ok(s.requests.length<=9);assert.equal(s.instance.world.clock.worldMinute,0);
+ for(let i=0;i<5;i++){t.mock.timers.tick(10000);await flush();}
+ await rejected;
+ assert.ok(s.requests.length<=18);assert.equal(s.instance.world.clock.worldMinute,0);
 });
 
 test('overlapping ready-wait heartbeats and the timer share one rollback load and one stable challenge',async t=>{

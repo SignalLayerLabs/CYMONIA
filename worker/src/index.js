@@ -53,6 +53,7 @@ import {knowledgeStorage,activeKnowledgeCount} from '../../world/knowledge-stora
 const MODEL='@cf/zai-org/glm-4.7-flash';
 const ALARM_MS=15_000;
 const ALARM_PULSE_MS=2_500;
+const SCHEDULER_HEARTBEAT_MS=10_000;
 // Delivery can be several seconds later than the requested pulse. Mature
 // worlds have one-minute boundaries: complete the bounded thirty-minute
 // target instead of falling behind while limiting every invocation to six.
@@ -1171,6 +1172,7 @@ export class SovereignWorld {
           compactLedger(this.world,HOT_LEDGER_EVENTS);
           progress.trimmedMemories+=step.trimmedMemories;
         }
+        progress.lagWorldMinutes=Math.max(0,worldMinuteAt(this.world,Date.now())-this.world.clock.worldMinute);
       }
       this.pendingAdvanceTarget=this.world.clock.worldMinute<progress.advanceTargetWorldMinute?progress.advanceTargetWorldMinute:null;
       this.registerCitizenEvidence();
@@ -1183,9 +1185,13 @@ export class SovereignWorld {
       );
 
       const minutesSinceCheckpoint=this.world.clock.worldMinute-lastPersisted;
-      // The write-budget interval already accounts for mature snapshot size.
-      // Publish on that cadence even during catch-up so progress stays durable.
-      const checkpointDue=minutesSinceCheckpoint>=this.checkpointIntervalWorldMinutes();
+      const checkpointInterval=this.checkpointIntervalWorldMinutes();
+      // Repeated full snapshots can take longer than the small batch of
+      // physics they publish. A late mature world can use another bounded
+      // interval to catch up before paying for the next full snapshot.
+      const catchingUp=deferCheckpoint&&this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT&&
+        progress.lagWorldMinutes>ALARM_MAX_ADVANCE_WORLD_MINUTES&&minutesSinceCheckpoint<2*checkpointInterval;
+      const checkpointDue=minutesSinceCheckpoint>=checkpointInterval&&!catchingUp;
 
       const forceSeal=Boolean(progress.recovered||progress.trimmedMemories);
       let cognitionChanged=false;
@@ -1548,7 +1554,7 @@ export class SovereignWorld {
           backoff_until_real_ms:this.persistenceDeferredUntilRealMs||null
         },
         websocket:{mode:'hibernation',clients:this.ctx.getWebSockets().length},
-        scheduler:{interval_ms:20_000,last_received_real_ms:this.lastSchedulerHeartbeatRealMs??null},
+        scheduler:{interval_ms:SCHEDULER_HEARTBEAT_MS,last_received_real_ms:this.lastSchedulerHeartbeatRealMs??null},
         runtime_driver:{timer_active:this.runtimeTimer!=null||Boolean(this.runtimeLoopRunning),pulse_running:Boolean(this.runtimePulsePromise),
           awaiting_cold_cpu_renewal:Boolean(this.awaitingColdCpuRenewal)},
         knowledge_archive:this.knowledgeArchive?.stats()??null,
@@ -1687,7 +1693,11 @@ export default {
     // Independent slots keep a slow/rejected request from blocking renewal.
     ctx.waitUntil((async()=>{
       let cpuRenewalToken=null,lastTokenSlot=-1;
-      const results=await Promise.allSettled([0,20_000,40_000].map(async delay=>{
+      // Checkpoint work needs a request within the first thirteen seconds of
+      // the CPU window. Keep the heartbeat interval below that admission limit.
+      const slots=Array.from({length:60_000/SCHEDULER_HEARTBEAT_MS},(_,slot)=>slot);
+      const results=await Promise.allSettled(slots.map(async slot=>{
+        const delay=slot*SCHEDULER_HEARTBEAT_MS;
         if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
         try{
           const id=env.WORLD.idFromName('canonical-v2'),stub=env.WORLD.get(id);
@@ -1700,7 +1710,7 @@ export default {
             if(!response.ok){await response.body?.cancel();throw new Error(`heartbeat_http_${response.status}`);}
             const health=await response.json();
             if(!health.ok||health.service!=='cymonia-sovereign-world')throw new Error('heartbeat_response_invalid');
-            if(typeof health.cpu_renewal_token==='string'&&delay>=lastTokenSlot){cpuRenewalToken=health.cpu_renewal_token;lastTokenSlot=delay;}
+            if(typeof health.cpu_renewal_token==='string'&&slot>=lastTokenSlot){cpuRenewalToken=health.cpu_renewal_token;lastTokenSlot=slot;}
             return health;
           };
           let health=await readHeartbeat(cpuRenewalToken);
@@ -1714,11 +1724,11 @@ export default {
           }
           if(health.cpu_renewal_required)throw new Error('heartbeat_renewal_unavailable');
           console.log('CYMONIA_SCHEDULED_HEARTBEAT',JSON.stringify({
-            scheduledTime:controller.scheduledTime,slot:delay/20_000,
+            scheduledTime:controller.scheduledTime,slot,
             worldMinute:health.world_minute,lagWorldMinutes:health.lag_world_minutes,
           }));
         }catch(error){
-          console.error('CYMONIA_SCHEDULED_HEARTBEAT_FAILED',JSON.stringify({slot:delay/20_000,error:String(error?.message||error).slice(0,200)}));
+          console.error('CYMONIA_SCHEDULED_HEARTBEAT_FAILED',JSON.stringify({slot,error:String(error?.message||error).slice(0,200)}));
           throw error;
         }
       }));
