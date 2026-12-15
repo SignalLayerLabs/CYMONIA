@@ -379,6 +379,12 @@ local measurements, not an exact reproduction of the production limit. Using
 provides the measured live-memory headroom. Production CI and a separate ten-minute
 quiet proof remain the release acceptance gates.
 
+Cold recovery uses temporary integer dictionaries to check whether multiple
+citizens refer to the same concept in a physical page. These dictionaries
+are released before reading the backing bins. Active knowledge flags and the
+private entity membership lookup use bitsets. The ordered entity lists and
+the checkpoint format are unchanged.
+
 
 ## Immediate cold CPU renewal
 
