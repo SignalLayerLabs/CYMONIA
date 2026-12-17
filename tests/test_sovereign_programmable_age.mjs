@@ -300,6 +300,7 @@ test('a guest kernel replaces the native simulation across unrelated domains and
       const edits=[{path:['environment','temperatureC'],value:31},{path:['citizens',1,'body','health'],value:63},
         {path:['citizens',1,'position'],value:{x:12,y:15}},
         {path:['citizens',1,'cognition','kernelOrigin'],value:'guest'},
+        {path:['citizens',1,'cognition','developmentNotes'],value:'The current frame ends at '+frame.to},
         {path:['currencySystems'],value:[{id:'credits',supply:1234}]},
         {path:['timeLaws'],value:{hoursPerDay:11,period:WORLD_MINUTES_PER_DAY}},
         {path:['presentation'],value:{frame:{width:1,height:1,rgba:'/wAA/w=='}}}];
@@ -332,6 +333,12 @@ test('a guest kernel replaces the native simulation across unrelated domains and
   assert.equal(recovered.programmableAge.realm.elapsed,20);
   assert.equal(recovered.programmableAge.realm.observed,1234);
   assert.equal(recovered.currencySystems[0].supply,1234);
+  assert.equal(host.context(recovered,recovered.citizens[1]).actor.developmentNotes,'The current frame ends at 20');
+  assert.equal(host.context(recovered,recovered.citizens[0]).actor.developmentNotes,undefined);
+  const installed=publicWorld(recovered).programmableAge.installation;
+  assert.ok(installed.changes.includes('objects.0'));
+  assert.ok(!installed.lastChanges.includes('objects.0'));
+  assert.ok(installed.lastChanges.includes('citizens.1.cognition.developmentNotes'));
   assert.ok(verifyLedger(recovered));
   await host.turn(recovered,recovered.citizens[0],{action:'remove',revision:1});
   advanceWorldTo(recovered,now+25000);
@@ -502,4 +509,59 @@ test('the asynchronous executor applies each result at its own world boundary an
   available=true;
   await advanceWorldWithGuest(world,(completed+2)*1000,100,1000,{maxSegments:1},remote);
   assert.equal(world.environment.temperatureC,25);
+});
+
+test('citizen analysis tools inspect the live world and publish a tested kernel without a manual install',async()=>{
+  const world=createSovereignGenesis({realEpochMs:0}),[author,peer]=world.citizens;
+  const path='/workspace/inspect.js',module='/workspace/next.js';
+  await host.turn(world,author,{action:'read',path:sourcePath,goal:'Find the population and trace its representation'});
+  await host.turn(world,author,{action:'inspect',reads:[{path:['citizens'],limit:2}]});
+  const project=host.context(world,author).project;
+  assert.equal(project.views[0].length,world.citizens.length);
+  assert.equal(project.views[0].entries.length,2);
+  assert.equal(host.context(world,peer).project,null);
+  await host.turn(world,author,{action:'inspect',reads:[{path:['privateHumanIntents']}]});
+  assert.equal(world.programmableAge.journal.at(-1).type,'SOFTWARE_FAILED');
+  assert.deepEqual(host.context(world,author).project.views,project.views);
+  await host.turn(world,author,edit(0,path,`export function develop({views,sources,input}){
+    if (!sources[0].text.includes('function')) throw Error('missing source');
+    const size=views[0].length;
+    if(!input) return {report:'population '+size};
+    return {edits:[{path:input,source:'export function stepWorld(){return {baseline:false,edits:[{path:["assembly"],value:'+size+'}]}}'}],install:{path:input}};
+  }`));
+  const tool={action:'tool',revision:1,path,reads:[{path:['citizens']}],sourceReads:[{path:sourcePath}]};
+  await host.turn(world,peer,{...tool,goal:'Evaluate the census program'});
+  assert.match(host.context(world,peer).project.feedback,/population 100/);
+  assert.equal(world.programmableAge.revision,1);
+  await host.turn(world,peer,{...tool,input:module});
+  assert.equal(world.programmableAge.installation.path,module);
+  assert.equal(world.assembly,undefined);
+  await advanceWorldWithGuest(world,1000,30,360,{},host);
+  assert.equal(world.assembly,world.citizens.length);
+  assert.equal(world.programmableAge.installation.actorId,peer.id);
+});
+
+test('researchers can follow the entire native engine, including long lines, and locate specific code',async()=>{
+  const world=createSovereignGenesis({realEpochMs:0}),[actor]=world.citizens;
+  const path='/source/world/engine.js';
+  const engine=readFileSync(new URL('../world/engine.js',import.meta.url),'utf8');
+  const runtime=createProgrammableHost(machine,{[path]:engine},'engine-fixture');
+  const read=async position=>{
+    await runtime.turn(world,actor,{action:'read',path,goal:'Trace the action resolver',...position});
+    return runtime.context(world,actor).project.files[0];
+  };
+  let position={start:1,column:0},reconstructed='';
+  for(let i=0;position&&i<100;i++){
+    const page=await read(position);
+    reconstructed+=page.text;
+    if(page.next?.column===0)reconstructed+='\n';
+    position=page.next;
+  }
+  assert.equal(position,null);
+  assert.ok(reconstructed===engine);
+  const page=await read({find:'export function advanceWorldTo'});
+  assert.match(page.text,/export function advanceWorldTo/);
+  assert.ok(page.start>1);
+  await read({find:'missingFunctionName'});
+  assert.equal(world.programmableAge.journal.at(-1).type,'SOFTWARE_FAILED');
 });

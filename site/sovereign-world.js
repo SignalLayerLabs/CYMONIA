@@ -463,7 +463,7 @@ function locateMyAvatar({follow=false,inspect=false}={}){
 }
 const DEVELOPMENT_EVENTS={
   SOFTWARE_PROJECT_OPENED:'Opened a project',SOFTWARE_SOURCE_READ:'Studied source',
-  SOFTWARE_COMMITTED:'Committed source',SOFTWARE_TEST_PASSED:'Executed a passing test',
+  SOFTWARE_WORLD_INSPECTED:'Inspected world state',SOFTWARE_COMMITTED:'Committed source',SOFTWARE_TEST_PASSED:'Executed a passing test',
   SOFTWARE_FAILED:'Development failed',WORLD_RULE_INSTALLED:'Installed a world rule',
   WORLD_RULE_EXECUTED:'Executed a world rule',WORLD_RULE_FAULT:'World rule fault',
   WORLD_RULE_REMOVED:'Restored the original rule',SOFTWARE_TOOL_EXECUTED:'Ran a development tool',
@@ -480,6 +480,7 @@ function renderProgrammableAge(){
     ${age.time&&rule?.scope==='world'?`<p>Program clock · minute ${Number(age.time.minute)+((Number(state.world.clock.worldMinute)-Number(age.time.anchor))*Number(age.time.rate))} · rate ${Number(age.time.rate)}×</p>`:''}
     ${rule?`<p><code>${esc(rule.path)}</code> · ${rule.scope==='world'?'World kernel':'Climate'} · revision ${Number(rule.revision)} · ${label(rule.actorId)}</p>
       <p>${rule.fault?esc(rule.fault):`${Number(rule.applied||0)} executions${rule.changes?.length?' · first changed '+esc(rule.changes.join(', ')):''}`}</p>`:'<p>No world rule installed.</p>'}
+    ${rule?.lastChanges?.length?`<p>Last writes at minute ${Number(rule.lastExecutionWorldMinute)} · ${esc(rule.lastChanges.join(', '))}</p>`:''}
     <h3>Projects</h3>
     ${projects.length?projects.map(project=>`<p><b>${label(project.actorId)}</b> ${esc(project.goal)}${project.feedback?`<br><small>${esc(project.feedback)}</small>`:''}</p>`).join(''):'<p>No projects recorded.</p>'}
     <h3>Workspace · revision ${Number(age.revision)}</h3>
