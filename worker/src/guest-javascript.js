@@ -51,6 +51,26 @@ export function executeGuest(machine,{path,entry,input,readFile,seed=1,minute=0}
       (() => {
         let seed = ${Number(seed)>>>0};
         const now = ${Math.trunc(minute*60000)};
+        // The native simulation clones plain data in its design, cognition
+        // and physics modules. Keep the operation entirely inside QuickJS.
+        globalThis.structuredClone ??= function(value) {
+          const seen = new Map();
+          function copy(item) {
+            if (typeof item === 'function' || typeof item === 'symbol') throw new TypeError('Expected world data');
+            if (item === null || typeof item !== 'object') return item;
+            if (seen.has(item)) return seen.get(item);
+            const array = Array.isArray(item);
+            const proto = Object.getPrototypeOf(item);
+            if (!array && proto !== null && proto !== Object.prototype) throw new TypeError('Expected plain world data');
+            const out = array ? new Array(item.length) : {};
+            seen.set(item, out);
+            for (const key of Object.keys(item)) Object.defineProperty(out, key, {
+              value: copy(item[key]), enumerable: true, writable: true, configurable: true
+            });
+            return out;
+          }
+          return copy(value);
+        };
         const OriginalDate = Date;
         globalThis.Date = class extends OriginalDate {
           constructor(...args) { super(...(args.length ? args : [now])); }

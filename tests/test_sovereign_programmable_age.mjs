@@ -565,3 +565,29 @@ test('researchers can follow the entire native engine, including long lines, and
   await read({find:'missingFunctionName'});
   assert.equal(world.programmableAge.journal.at(-1).type,'SOFTWARE_FAILED');
 });
+
+test('a guest can run a native function on detached records without exposing private bindings',async()=>{
+  const world=createSovereignGenesis({realEpochMs:0}),[actor]=world.citizens;
+  actor.externalId='private-account';
+  actor.observerDisplayName='private-display';
+  const files={...sourceFiles};
+  for(const name of ['designs','knowledge-storage'])files['/source/world/'+name+'.js']=readFileSync(new URL('../world/'+name+'.js',import.meta.url),'utf8');
+  const runtime=createProgrammableHost(machine,files,'native');
+  const path='/workspace/derive.js';
+  world.designs=[{id:'one',domain:'art',visualGenome:{tones:[3,7]}}];
+  await runtime.turn(world,actor,{action:'read',path:'/source/world/designs.js',goal:'Trace a visual genome'});
+  await runtime.turn(world,actor,{...edit(0,path,`import {publicDesign} from '/source/world/designs.js';
+    export function stepWorld({views}){
+      if ('externalId' in views[1].value || 'observerDisplayName' in views[1].value) throw Error('private data');
+      const design=publicDesign(views[0].value);
+      design.visualGenome.tones.push(11);
+      return {baseline:false,edits:[{path:['tones'],value:design.visualGenome.tones}]};
+    }`),install:{path,reads:[{path:['designs',0],copy:true},{path:['citizens',0],copy:true}]}});
+  assert.equal(world.tones,undefined);
+  await advanceWorldWithGuest(world,1000,30,360,{},runtime);
+  assert.deepEqual(world.tones,[3,7,11]);
+  assert.deepEqual(world.designs[0].visualGenome.tones,[3,7]);
+  world.large=new Array(5000).fill(1);
+  await runtime.turn(world,actor,{action:'test',revision:1,path,reads:[{path:['large'],copy:true}]});
+  assert.match(world.programmableAge.projects[actor.id].feedback,/smaller record/);
+});
