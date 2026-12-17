@@ -56,6 +56,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
 
   function context(world,actor){
     const age=world.programmableAge,project=age?.projects[actor.id];
+    const lastAttempt=world.runtime?.developmentAttempts?.find(item=>item.actorId===actor.id);
     const facts=(actor.plans||[]).slice(-5).map(plan=>({status:plan.status,activity:plan.affordanceFamily,
       actions:plan.actions?.map(action=>action.type)}));
     return {
@@ -63,6 +64,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
         position:actor.position,curiosity:actor.psychology.curiosity,recentWork:facts},
       conditions:{temperature:world.environment.temperatureC,precipitation:world.environment.precipitation},
       revision:age?.revision??0,sourceRevision,minute:world.clock.worldMinute,
+      ...(lastAttempt?{lastAttempt}:{}),
       project:project?{goal:project.goal,feedback:project.feedback,files:project.opened.map(({path,start})=>{
         const lines=worldFile(age,sourceFiles,path)?.split('\n')||[];
         return {path,start,lineCount:lines.length,text:lines.slice(start-1,start+17).join('\n').slice(0,3000)};
@@ -76,16 +78,34 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
   }
 
   async function turn(world,actor,decision){
-    if(!decision||decision.action==='pass')return false;
+    if(!decision)return false;
+    // Keep correction hints outside the public journal until a source read
+    // actually succeeds. Retain at most one bounded hint per living author.
+    if(world.runtime?.developmentAttempts){
+      const living=new Set(world.citizens.filter(c=>c.alive).map(c=>c.id));
+      world.runtime.developmentAttempts=world.runtime.developmentAttempts.filter(
+        item=>item.actorId!==actor.id&&living.has(item.actorId));
+    }
+    if(decision.action==='pass')return false;
+    const retry=feedback=>{
+      world.runtime??={};
+      (world.runtime.developmentAttempts??=[]).push({
+        actorId:actor.id,feedback,
+        path:typeof decision.path==='string'?decision.path.slice(0,160):null,
+        goal:typeof decision.goal==='string'?decision.goal.slice(0,220):null,
+      });
+      return false;
+    };
     if(!world.programmableAge){
-      if(decision.action!=='read'||typeof decision.goal!=='string'||!decision.goal.trim())return false;
+      if(decision.action!=='read')return retry('To begin, choose read with a path from sourceTree and your own goal, or pass.');
+      if(typeof decision.goal!=='string'||!decision.goal.trim())return retry('Include a non-empty goal describing your intention in the read request.');
       let firstPath;
-      try{firstPath=guestPath(decision.path);}catch{return false;}
-      if(!Object.hasOwn(sourceFiles,firstPath))return false;
+      try{firstPath=guestPath(decision.path);}catch{return retry('Choose an exact file path from sourceTree.');}
+      if(!Object.hasOwn(sourceFiles,firstPath))return retry('File missing. Choose an exact file path from sourceTree.');
       discover(world,actor);
     }
     const age=world.programmableAge,project=updateDevelopmentGoal(world,actor,decision.goal);
-    if(!project)return false;
+    if(!project)return retry('Include your own goal to begin a project, or pass.');
     project.worldMinute=world.clock.worldMinute;
     let path;
     try{
