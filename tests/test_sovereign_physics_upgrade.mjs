@@ -115,3 +115,42 @@ test('route sampling reuses shelter candidates in a dense world',()=>{
   w.objects.push({id:'new-shelter',kind:'temporary_shelter',quantity:1,position:{x:78,y:79}});
   assert.ok(travelProfile(w,c,target).path.length>expected.path.length,'later routes must see newly placed shelters');
 });
+
+test('concurrent plans share a single ordered object scan only until the batch ends',async()=>{
+  const {withDecisionObjects}=await import('../world/decision-objects.js');
+  const w=world(),target={x:70,y:45};
+  let visits=0;
+  const item={id:'extra',holderId:'c1',quantity:1,massPerUnitKg:2,get kind(){visits++;return 'bundle';}};
+  w.objects.push(item);
+  const reference=travelProfile(w,citizen,target);
+  visits=0;
+  assert.throws(()=>withDecisionObjects(w,()=>{
+    assert.deepEqual(travelProfile(w,citizen,target),reference);
+    assert.deepEqual(travelProfile(w,citizen,target),reference);
+    assert.equal(carriedMassKg(w,citizen),22);
+    throw Error('abort');
+  }),/abort/);
+  assert.equal(visits,1);
+  item.holderId='c2';
+  assert.equal(carriedMassKg(w,citizen),20);
+  assert.equal(withDecisionObjects(w,()=>carriedMassKg(w,{id:'c2'})),2);
+  w.buildings[0].footprintRadius=10;
+  assert.equal(structureOccupancyAt(w,67,60).entity.id,'b1');
+});
+
+test('dense worlds stagger passive scans while retaining action and body timing',async()=>{
+  const {advanceWorldTo,startAction,REAL_MS_PER_WORLD_MINUTE}=await import('../world/index.js');
+  const w=createSovereignGenesis({realEpochMs:0});
+  while(w.objects.length<8192)w.objects.push({id:'empty:'+w.objects.length,quantity:0});
+  const initial=w.citizens.map(c=>c.body.ageMinutes);
+  for(const c of w.citizens)startAction(w,c,{type:'REST',durationMinutes:6},0);
+  const cursors=()=>w.citizens.map(c=>c.objectAttentionCursor||0);
+  advanceWorldTo(w,REAL_MS_PER_WORLD_MINUTE);
+  assert.ok(cursors().some(Boolean)&&cursors().some(n=>!n));
+  for(let i=2;i<=5;i++)advanceWorldTo(w,i*REAL_MS_PER_WORLD_MINUTE);
+  assert.ok(cursors().every(n=>n===256));
+  advanceWorldTo(w,6*REAL_MS_PER_WORLD_MINUTE);
+  assert.ok(cursors().every(n=>n===512));
+  assert.ok(w.citizens.every((c,i)=>c.body.ageMinutes===initial[i]+6));
+  assert.ok(w.actions.slice(0,w.citizens.length).every(a=>a.status==='completed'));
+});

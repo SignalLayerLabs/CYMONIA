@@ -1,3 +1,4 @@
+import {holderCandidates,temporaryShelters} from './decision-objects.js';
 const TAU=Math.PI*2;
 const TRAFFIC_CELL=2;
 const TRAFFIC_HALF_LIFE=20160;
@@ -204,11 +205,11 @@ export function nightPressure(world){
   const phase=Number(world?.environment?.dayPhase||0),sun=Math.sin((phase-.25)*TAU);
   return clamp((-sun+.05)/1.05,0,1);
 }
-export function recordStructureUse(world,citizen,position,deltaMinutes,at=world.clock?.worldMinute??0,shelters){
+export function recordStructureUse(world,citizen,position,deltaMinutes,at=world.clock?.worldMinute??0,shelters,currentAction){
   if(!citizen?.alive||!position)return null;
   const structures=[
     ...(world.buildings||[]).filter(b=>b.position&&Number(b.condition??1)>0),
-    ...(shelters??(world.objects||[]).filter(o=>o.kind==='temporary_shelter'&&o.quantity>0)).filter(o=>o.position)
+    ...(shelters??temporaryShelters(world)).filter(o=>o.position)
   ];
   let nearest=null,distance=Infinity;
   for(const structure of structures){
@@ -219,7 +220,7 @@ export function recordStructureUse(world,citizen,position,deltaMinutes,at=world.
   const state=ensureLivingWorld(world),use=state.structureUse[nearest.id]||{
     minutes:0,sleepMinutes:0,visits:0,firstUseWorldMinute:at,lastUseWorldMinute:at,byCitizen:{}
   };
-  const delta=Math.max(0,Number(deltaMinutes)||0),action=world.actions?.find(a=>a.id===citizen.currentActionId&&a.status==='active');
+  const delta=Math.max(0,Number(deltaMinutes)||0),action=currentAction!==undefined?currentAction:world.actions?.find(a=>a.id===citizen.currentActionId&&a.status==='active');
   use.minutes=Math.min(1e9,Number(use.minutes||0)+delta);
   if(['SLEEP','REST'].includes(action?.type))use.sleepMinutes=Math.min(1e9,Number(use.sleepMinutes||0)+delta);
   if(Number(at)-Number(use.lastUseWorldMinute||0)>60)use.visits=Math.min(1e7,Number(use.visits||0)+1);
@@ -256,7 +257,7 @@ function toolScore(object,actionType){
 export function actionEfficiency(world,citizen,actionType){
   const type=String(actionType||'').toUpperCase(),skill=clamp(citizen?.skills?.[type.toLowerCase()],0,1);
   let bestTool=0;
-  for(const object of world.objects||[])if(object.holderId===citizen?.id)bestTool=Math.max(bestTool,toolScore(object,type));
+  for(const object of holderCandidates(world,citizen?.id))if(object.holderId===citizen?.id)bestTool=Math.max(bestTool,toolScore(object,type));
   return clamp(1+skill*.28+bestTool*.32,1,1.55);
 }
 export function recordPractice(citizen,actionType,durationMinutes=0){
@@ -354,7 +355,7 @@ export function constructionNeedStillOpen(world,evidence,at=world.clock?.worldMi
 
   const structures=[
     ...(world.buildings||[]).filter(b=>b.position&&Number(b.condition??1)>.15),
-    ...(world.objects||[]).filter(o=>o.kind==='temporary_shelter'&&o.quantity>0&&o.position)
+    ...temporaryShelters(world).filter(o=>o.position)
   ];
   const nearby=structures.filter(structure=>Math.hypot(origin.x-structure.position.x,origin.y-structure.position.y)<=14);
   let freeCapacity=0;
@@ -380,7 +381,7 @@ export function constructionDemand(world,citizen,origin=citizen?.position,at=wor
 
   const structures=[
     ...(world.buildings||[]).filter(b=>b.position&&Number(b.condition??1)>.15),
-    ...(world.objects||[]).filter(o=>o.kind==='temporary_shelter'&&o.quantity>0&&o.position)
+    ...temporaryShelters(world).filter(o=>o.position)
   ];
   const known=structures.filter(structure=>citizenKnowsStructure(citizen,structure));
   const local=known.filter(structure=>Math.hypot(origin.x-structure.position.x,origin.y-structure.position.y)<=14);
@@ -489,7 +490,7 @@ export function deriveStockpiles(world){
 function structureClusters(world){
   const structures=[
     ...(world.buildings||[]).filter(b=>b.position&&Number(b.condition??1)>0).map(b=>({...b,_building:true})),
-    ...(world.objects||[]).filter(o=>o.kind==='temporary_shelter'&&o.quantity>0&&o.position).map(o=>({...o,_building:false}))
+    ...temporaryShelters(world).filter(o=>o.position).map(o=>({...o,_building:false}))
   ];
   const remaining=new Set(structures.map(s=>s.id)),byId=new Map(structures.map(s=>[s.id,s])),clusters=[];
   while(remaining.size){

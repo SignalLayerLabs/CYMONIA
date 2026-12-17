@@ -1,3 +1,4 @@
+import {withDecisionObjects} from './decision-objects.js';
 import {compactOperationalState} from './operational-state.js';
 import {activeKnowledgeCount,recentKnowledge,knowledgeStorage,knowledgeSnapshotValue} from './knowledge-storage.js';
 import {temporaryShelters} from './terrain.js';
@@ -8,7 +9,7 @@ import {completeDueActions,activeAction,startAction,positionAt} from './actions.
 import {learn,knows,knowsEntity} from './epistemics.js';
 import {recordMemory,decayMemories} from './memory.js';
 import {appendEvent} from './ledger.js';
-import {stableId} from './rng.js';
+import {hash32,stableId} from './rng.js';
 import {survivalFallback,localDeliberation,validateCognitiveProposal,applyAcceptedPlan,continuePlan} from './cognition.js';
 import {classifyHistory,why as whyEvent,publicEventPayload,publicPhysicalReceipt,publicDialogue} from './observer.js';
 import {observeObject,perceiveObjects,perceiveResources,perceiveStructures} from './perception.js';
@@ -152,19 +153,42 @@ function resolveAction(world,a,at){const c=world.citizens.find(x=>x.id===a.actor
 export function nextWorldBoundary(world,cursor,target){let next=Math.min(target,cursor+30);for(const a of world.actions)if(a.status==='active'&&a.endsWorldMinute>cursor)next=Math.min(next,a.endsWorldMinute);for(const c of world.citizens){const due=c.body.pregnancy?.dueWorldMinute;if(due>cursor)next=Math.min(next,due);}return Math.max(cursor+1,next);}
 function stepSegment(world,from,to,environmentStep){
   environmentStep(world,from,to);const delta=to-from;advanceDecomposition(world,delta,to);advanceLivingWorld(world,from,to);advanceDestructionState(world,to);decayProcedureKnowledge(world,from,to);
-  const positions=new Map(world.citizens.map(c=>{const action=activeAction(world,c);return [c.id,action?.type==='MOVE'?positionAt(c,action,to):c.position];}));
+  const actions=new Map();
+  for(const a of world.actions)if(a.status==='active'&&!actions.has(a.id))actions.set(a.id,a);
+  const positions=new Map(world.citizens.map(c=>{const action=actions.get(c.currentActionId);return [c.id,action?.type==='MOVE'?positionAt(c,action,to):c.position];}));
   // Exposure and perception share shelter candidates until actions mutate objects.
   const shelters=temporaryShelters(world);
-  for(const c of world.citizens){advanceBody(world,c,delta,shelters);advanceDisease(world,c,from,to);if(c.alive){const physicalPosition=positions.get(c.id);recordStructureUse(world,c,physicalPosition,delta,to,shelters);ageCognitionDebt(c,delta);decayMemories(c,to);perceiveLocal(world,c,to,positions,shelters);if(c.body.health<=0)killCitizen(world,c,'disease_or_biology',to);}}
+  const dense=world.objects.length>=8192;
+  for(const c of world.citizens){
+    advanceBody(world,c,delta,shelters);
+    advanceDisease(world,c,from,to);
+    if(!c.alive)continue;
+    const action=actions.get(c.currentActionId);
+    recordStructureUse(world,c,positions.get(c.id),delta,to,shelters,action??null);
+    ageCognitionDebt(c,delta);
+    decayMemories(c,to);
+    // Stagger background scans by citizen, including boundaries that span
+    // their slot. Always refresh before a choice or action completion.
+    const phase=dense?hash32(c.id)%5:0;
+    if(!dense||!action||action.endsWorldMinute<=to||
+       Math.floor((from+phase)/5)!==Math.floor((to+phase)/5))
+      perceiveLocal(world,c,to,positions,shelters);
+    if(c.body.health<=0)killCitizen(world,c,'disease_or_biology',to);
+  }
   advancePregnancies(world,to);world.clock.worldMinute=to;
   const completed=completeDueActions(world,to);
+  let planningObjects={};
   for(const action of completed){
     const citizen=world.citizens.find(item=>item.id===action.actorId);
     const plan=action.planId?citizen?.plans.find(item=>item.id===action.planId):null;
     let resolved=true,continued=false,failureReason=null;
     try{
+      // Movement changes positions only. Discard the prior lookup before
+      // any other resolution, even if it fails after a partial change.
+      if(action.type!=='MOVE'||hasPhysicalPayload(action))planningObjects={};
       const outcome=resolveAction(world,action,action.endsWorldMinute);
-      if(citizen?.alive)continued=continuePlan(world,citizen,action,action.endsWorldMinute,outcome);
+      if(citizen?.alive)continued=withDecisionObjects(world,
+        ()=>continuePlan(world,citizen,action,action.endsWorldMinute,outcome),planningObjects);
     }
     catch(error){
       resolved=false;failureReason=String(error?.message||error).slice(0,160);
@@ -187,7 +211,9 @@ function stepSegment(world,from,to,environmentStep){
       queueCognition(world,citizen,'plan_completed',.42,action.endsWorldMinute,action.id);
     }
   }
-  for(const c of world.citizens)if(c.alive&&!c.currentActionId)runReflex(world,c,to);
+  withDecisionObjects(world,()=>{
+    for(const c of world.citizens)if(c.alive&&!c.currentActionId)runReflex(world,c,to);
+  },planningObjects);
 }
 export function advanceWorldTo(world,nowMs=Date.now(),{maxSegments=Infinity,environmentStep=advanceEnvironment}={}){
   compactOperationalState(world);
