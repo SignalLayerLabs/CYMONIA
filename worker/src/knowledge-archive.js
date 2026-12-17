@@ -1031,6 +1031,7 @@ class ArchivedKnowledge {
     const knownCode=id===null?0:this.archive.columnStringCodes.get(id);
     const length=this.entities.length;
     const start=cached?.length??0;
+    if(start===length)return indices.map(i=>this.view(i));
     if(!this.entities.other.size&&id!==undefined){
       // The common case is a column of single IDs and nulls. Search its
       // numeric codes natively instead of visiting every record in JS.
