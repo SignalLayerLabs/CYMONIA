@@ -1,5 +1,27 @@
 # Packed canonical knowledge checkpoints
 
+## Incremental personal indexes
+
+The canonical writer stores large personal index columns once as gzip blobs
+in the existing content-addressed knowledge bin table. The first save stages
+these blobs before publishing the new slot. Later seals cover the baseline
+SHA-256, ordered row changes, new entity IDs and current page descriptors.
+Both slot inventories pin their referenced blobs during collection. Recovery
+checks each baseline digest and applies changes before validating the existing
+page references. A missing baseline fails guarded recovery.
+
+The writer refreshes the baseline after 4,096 changed records or new entity
+IDs, and when a citizen replaces previously stored entity IDs. Small or
+oversized indexes retain the inline format. Ordinary exports still contain
+complete knowledge records. Existing packed checkpoints migrate on save.
+Keep a reader supporting `knowledge-index-delta-v1` when rolling back.
+
+Resident columns grow in bounded increments and use a third byte for large
+dictionary positions. The Observer can reuse up to 16,384 code units of
+detached recent records per citizen. Record changes invalidate cached entries.
+
+## Earlier checkpoint formats
+
 The October 8 runtime had a live scheduler but excessive simulation lag. Native
 production checkpoints still took 32–36 seconds, and the compressed RAM archive
 occupied 32,491,639 of its 33,554,432-byte limit. Processing the complete private

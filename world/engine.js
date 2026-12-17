@@ -1,5 +1,5 @@
 import {compactOperationalState} from './operational-state.js';
-import {activeKnowledgeCount,recentKnowledge,knowledgeSnapshotValue} from './knowledge-storage.js';
+import {activeKnowledgeCount,recentKnowledge,knowledgeStorage,knowledgeSnapshotValue} from './knowledge-storage.js';
 import {temporaryShelters} from './terrain.js';
 import {worldMinuteAt} from './clock.js';
 import {advanceEnvironment} from './environment.js';
@@ -220,7 +220,8 @@ const PUBLIC_OBSERVER_LIMITS=Object.freeze({
 function publicKnowledgeView(citizen){
   const count=activeKnowledgeCount(citizen);
   if(citizen.kind==='HUMAN_LINKED')return {count};
-  const items=recentKnowledge(citizen,PUBLIC_OBSERVER_LIMITS.knowledge)
+  const limit=PUBLIC_OBSERVER_LIMITS.knowledge;
+  const items=(knowledgeStorage(citizen.knowledge)?.recentSnapshots(limit)??recentKnowledge(citizen,limit))
     .map(view=>{const entry=knowledgeSnapshotValue(view);
       return {concept:entry.concept,confidence:entry.confidence,
         provenance:entry.provenance?.map(source=>({...source}))};});

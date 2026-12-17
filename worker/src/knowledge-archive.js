@@ -2,6 +2,7 @@ import {bindEntityMembership,bindKnowledgeStorage,bindKnowledgeView} from '../..
 import {hash32} from '../../world/rng.js';
 import {deflateSync,inflateSync} from './vendor/fflate.js';
 import {archiveDigest} from './archive-digest.js';
+import {CompactStringIndex} from '../../world/compact-string-index.js';
 
 const PAGE_UNITS=65536,CACHE_UNITS=524288,DIRTY_UNITS=524288;
 const BACKING_BYTES=32*1024*1024;
@@ -9,7 +10,14 @@ const BIN_BYTES=1024*1024,BIN_CACHE_BYTES=8*1024*1024;
 const VERIFY_BATCH_BINS=32,VERIFY_BATCH_BYTES=512*1024;
 const INDEX_STRINGS=65536,INDEX_STRING_UNITS=2*1024*1024;
 const MIN_COMPACT_KNOWN_ENTITIES=512;
+const MIN_BASE_RECORDS=4096,MAX_BASE_BYTES=4*1024*1024;
+const BASE_FIELDS=['concepts','entities','rows','offsets','sourceCounts','active'];
+const DELTA_FORMAT='knowledge-index-delta-v1';
 const encoder=new TextEncoder(),decoder=new TextDecoder();
+async function digestHex(bytes){
+  const digest=await crypto.subtle.digest('SHA-256',bytes);
+  return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
 const numeric=key=>typeof key==='string'&&/^(0|[1-9][0-9]*)$/.test(key);
 // Parsed strings can retain their large Citizen JSON backing buffer in V8.
 // Logical indexes must own small strings independently of evicted records.
@@ -26,32 +34,61 @@ function restoreAbsentConcepts(concepts,indices=[]){
 }
 
 // Keep the existing array interface while owning compact numeric storage.
-// Cold restore owns exactly its existing rows; append growth adds at most half
-// a column of spare capacity instead of duplicating all mature-world indices.
+// Cold restore owns exactly its existing rows. The first new observation can
+// grow seven columns across every living citizen in the same pulse.
 const columnStorage=new WeakMap();
-const columnTypes={1:Uint8Array,2:Uint16Array,4:Uint32Array};
+const columnTypes={1:Uint8Array,2:Uint16Array,3:Uint16Array,4:Uint32Array};
 function indexColumn(source=[],boolean=false,minimumBytes=2,encode=null){
   let length=source.length,capacity=length,width=boolean?1:minimumBytes;
   let data=new columnTypes[width](boolean?Math.ceil(capacity/8):capacity);
-  const read=boolean?index=>Boolean(data[index>>3]&(1<<(index&7))):index=>data[index];
+  // A third byte covers large shared dictionaries without widening millions
+  // of positions to four bytes. Keep native search over the low words.
+  let high=null;
+  const read=boolean?index=>Boolean(data[index>>3]&(1<<(index&7))):
+    index=>high?data[index]+high[index]*65536:data[index];
+  function indexOf(value,fromIndex){
+    const words=data.subarray(0,length);
+    if(!high)return words.indexOf(value,fromIndex);
+    const low=value&0xffff;
+    for(let i=words.indexOf(low,fromIndex);i!==-1;i=words.indexOf(low,i+1)){
+      if(read(i)===value)return i;
+    }
+    return -1;
+  }
   function write(index,value){
     if(boolean?typeof value!=='boolean':!Number.isSafeInteger(value)||value<0||value>=0xffffffff)
       throw new Error('knowledge_index_value_invalid');
-    const needed=boolean||value<=0xff?1:value<=0xffff?2:4;
+    const needed=boolean||value<=0xff?1:value<=0xffff?2:value<=0xffffff?3:4;
     if(index>=capacity||needed>width){
-      capacity=index>=capacity?Math.max(64,Math.ceil(capacity*1.5),index+1):capacity;
+      if(index>=capacity)capacity=Math.max(64,capacity+Math.min(256,Math.ceil(capacity/2)),index+1);
       width=Math.max(width,needed);
-      const next=new columnTypes[width](boolean?Math.ceil(capacity/8):capacity);
-      next.set(data);data=next;
+      const size=boolean?Math.ceil(capacity/8):capacity;
+      if(width===3){
+        const nextHigh=new Uint8Array(size);
+        if(high)nextHigh.set(high);
+        high=nextHigh;
+      }
+      if(data.length!==size||!(data instanceof columnTypes[width])){
+        const next=new columnTypes[width](size);
+        next.set(data);
+        if(width===4&&high){
+          for(let i=0;i<high.length;i++)next[i]+=high[i]*65536;
+          high=null;
+        }
+        data=next;
+      }
     }
     if(boolean){
       const byte=index>>3,mask=1<<(index&7);
       if(value)data[byte]|=mask;else data[byte]&=~mask;
-    }else data[index]=value;
+    }else{
+      data[index]=value;
+      if(high)high[index]=value>>>16;
+    }
   }
   for(let i=0;i<length;i++)write(i,encode?encode(source[i],i):source[i]);
-  const batch=boolean?(start,end)=>Array.from({length:end-start},(_,i)=>read(start+i)):
-    (start,end)=>Array.from(data.subarray(start,end));
+  const batch=(start,end)=>boolean||high?Array.from({length:end-start},(_,i)=>read(start+i)):
+    Array.from(data.subarray(start,end));
   const column=new Proxy([],{
     get(target,key,receiver){if(key==='length')return length;
       if(key==='toJSON')return ()=>batch(0,length);
@@ -67,9 +104,9 @@ function indexColumn(source=[],boolean=false,minimumBytes=2,encode=null){
       const index=Number(key);write(index,value);length=Math.max(length,index+1);return true;
     }
   });
-  columnStorage.set(column,{batch,bytes:()=>data.byteLength,read:index=>index<length?read(index):undefined,
-    includes:(value,fromIndex)=>data.subarray(0,length).includes(value,fromIndex),
-    indexOf:(value,fromIndex)=>data.subarray(0,length).indexOf(value,fromIndex)});
+  columnStorage.set(column,{batch,bytes:()=>data.byteLength+(high?.byteLength||0),
+    read:index=>index<length?read(index):undefined,
+    includes:(value,fromIndex)=>indexOf(value,fromIndex)!==-1,indexOf});
   return column;
 }
 
@@ -132,19 +169,21 @@ class SharedStringColumn {
 // Sparse pages keep membership private to the citizen and use a single bit
 // per interned code. Record ordering lives only in the canonical columns.
 class CodeMembership {
-  pages=new Map();
+  // The archive assigns dense sequential codes. One buffer avoids a Map
+  // and hundreds of separately allocated typed arrays per mature citizen.
+  constructor(codeCount=0){this.bits=new Uint32Array(Math.ceil(codeCount/32));}
   has(code){
-    const bit=code&1023;
-    return Boolean(this.pages.get(code>>>10)?.[bit>>>5]&(1<<(bit&31)));
+    return Boolean(this.bits[code>>>5]&(1<<(code&31)));
   }
   set(code,present){
-    const page=code>>>10,bit=code&1023;
-    let bits=this.pages.get(page);
-    if(!bits){
+    const word=code>>>5;
+    if(word>=this.bits.length){
       if(!present)return;
-      bits=new Uint32Array(32);this.pages.set(page,bits);
+      const next=new Uint32Array(Math.max(32,this.bits.length+Math.min(256,this.bits.length),word+1));
+      next.set(this.bits);
+      this.bits=next;
     }
-    if(present)bits[bit>>>5]|=1<<(bit&31);else bits[bit>>>5]&=~(1<<(bit&31));
+    if(present)this.bits[word]|=1<<(code&31);else this.bits[word]&=~(1<<(code&31));
   }
 }
 
@@ -157,7 +196,7 @@ function compactEntityList(archive,values){
     const code=value===null?0:archive.columnStringCodes.get(value);
     if(code===undefined)return typeof value!=='string'&&Array.prototype.includes.call(list,value);
     if(!membership){
-      membership=new CodeMembership();
+      membership=new CodeMembership(archive.columnStrings.length);
       for(let i=0;i<column.length;i++)membership.set(column.readCode(i),true);
     }
     return membership.has(code);
@@ -201,14 +240,14 @@ function compactEntityList(archive,values){
       if(numeric(key)&&Number(key)<=column.length){
         const index=Number(key);
         if(index===column.length)append(value);
-        else{column.set(index,value);membership=null;}
+        else{column.set(index,value);membership=null;columnStorage.get(list).revision++;}
         return true;
       }
       if(key==='length'&&value===column.length)return true;
       throw new Error('known_entity_list_requires_contiguous_membership');
     },
   });
-  columnStorage.set(list,{read,batch:(start,end)=>{
+  columnStorage.set(list,{read,revision:0,batch:(start,end)=>{
     const result=new Array(end-start);
     for(let i=start;i<end;i++)result[i-start]=read(i);
     return result;
@@ -231,7 +270,7 @@ export class KnowledgeArchive {
     this.dirtyCodeUnits=0;this.pageRefs=new Map();this.pageCounts=new Map();this.pageReads=0;
     this.deadPages=new Set();
     this.entityMatchCache=new Map();this.entityMatchIndices=0;
-    this.columnStrings=[null,undefined];this.columnStringCodes=new Map();
+    this.columnStrings=[null,undefined];this.columnStringCodes=new CompactStringIndex(this.columnStrings);
     this.indexStringPool=new Map();this.indexStringPoolUnits=0;this.indexStringPoolHits=0;
     this.maxIndexStrings=maxIndexStrings;this.maxIndexStringUnits=maxIndexStringUnits;
   }
@@ -240,7 +279,7 @@ export class KnowledgeArchive {
     this.pageRefs.clear();this.pageCounts.clear();
     this.deadPages.clear();
     this.entityMatchCache.clear();this.entityMatchIndices=0;
-    this.columnStrings.length=0;this.columnStringCodes.clear();
+    this.columnStrings.length=0;this.columnStringCodes=new CompactStringIndex(this.columnStrings);
     this.indexStringPool.clear();this.indexStringPoolUnits=0;this.indexStringPoolHits=0;
     this.bins.clear();this.binCache.clear();this.binCacheBytes=0;
     this.backingBytes=0;this.cachedCodeUnits=0;this.serializedCodeUnits=0;this.dirtyCodeUnits=0;
@@ -262,7 +301,9 @@ export class KnowledgeArchive {
   stringCode(value){
     const prior=this.columnStringCodes.get(value);
     if(prior!==undefined){this.indexStringPoolHits++;return prior;}
-    const code=this.columnStrings.length,owned=this.internIndexString(value);
+    // The permanent directory already interns these keys. A second LRU would
+    // retain duplicate buckets and churn on every high-cardinality restore.
+    const code=this.columnStrings.length,owned=ownedString(value);
     this.columnStrings.push(owned);this.columnStringCodes.set(owned,code);
     return code;
   }
@@ -336,8 +377,7 @@ export class KnowledgeArchive {
     let batch=[],batchBytes=0;
     const verifyBatch=async()=>{
       await Promise.all(batch.map(async id=>{
-        const digest=await crypto.subtle.digest('SHA-256',this.readBinBytes(id));
-        const sha256=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+        const sha256=await digestHex(this.readBinBytes(id));
         if(sha256!==this.bins.get(id).sha256)throw new Error('knowledge_bin_integrity');
       }));
       batch=[];
@@ -361,7 +401,78 @@ export class KnowledgeArchive {
     const bins=this.referencedBins().sort().map(id=>[id,this.bins.get(id)?.size]);
     return archiveDigest(encoder.encode(JSON.stringify(bins)));
   }
-  referencedBins(){return [...new Set([...this.pages.values()].filter(p=>p.binId!=null).map(p=>p.binId))];}
+  referencedBins(){
+    const ids=new Set();
+    for(const page of this.pages.values())if(page.binId!=null)ids.add(page.binId);
+    for(const store of this.stores)if(store.base)ids.add(store.base.id);
+    return [...ids];
+  }
+  async attachCheckpoint(citizen){
+    const delta=citizen.knowledge;
+    if(delta?.format!==DELTA_FORMAT)return this.attach(citizen);
+    try{
+      const {base,changes,pages,bins,fallbackIds}=delta;
+      if(!/^[a-f0-9]{64}$/.test(base.id)||!Number.isSafeInteger(base.size)||base.size<1||base.size>BIN_BYTES||
+        !Number.isSafeInteger(base.rawBytes)||base.rawBytes<1||base.rawBytes>MAX_BASE_BYTES||
+        !Array.isArray(changes)||!Array.isArray(citizen.knownEntityIds))throw new Error('knowledge_base_invalid');
+      this.bins.set(base.id,{id:base.id,size:base.size,sha256:base.id});
+      const bytes=this.readBinBytes(base.id);
+      if(await digestHex(bytes)!==base.id)throw new Error('knowledge_base_integrity');
+      const decompressed=new Response(bytes).body.pipeThrough(new DecompressionStream('gzip'));
+      const raw=await new Response(decompressed).arrayBuffer();
+      if(raw.byteLength!==base.rawBytes)throw new Error('knowledge_base_length_invalid');
+      const saved=JSON.parse(decoder.decode(raw));
+      if(!Array.isArray(saved.known)||saved.known.length!==base.knownLength||
+        !BASE_FIELDS.every(field=>Array.isArray(saved[field])&&saved[field].length===base.length))
+        throw new Error('knowledge_base_columns_invalid');
+      citizen.knownEntityIds=saved.known.concat(citizen.knownEntityIds);
+      restoreAbsentConcepts(saved.concepts,saved.undefinedConcepts);
+      let previous=-1;
+      for(const row of changes){
+        const index=row.index;
+        if(!Number.isSafeInteger(index)||index<=previous||index>saved.concepts.length)throw new Error('knowledge_delta_invalid');
+        for(const field of BASE_FIELDS)saved[field][index]=row[field];
+        previous=index;
+      }
+      if(saved.concepts.length!==delta.length)throw new Error('knowledge_delta_length_invalid');
+      citizen.knowledge={...saved,format:'knowledge-packed-v2',undefinedConcepts:[],pages,bins,fallbackIds};
+      this.restore(citizen);
+      const store=this.citizenStores.get(citizen);
+      store.bindBase(base,citizen.knownEntityIds);
+      for(const row of changes)store.changedRows.add(row.index);
+      return citizen.knowledge;
+    }catch(error){
+      throw new Error('knowledge_index_base_load_failed',{cause:error});
+    }
+  }
+  async stageIndexes(citizens,stage,yieldRuntime){
+    let written=0;
+    const snapshot=[];
+    for(const citizen of citizens){
+      const store=this.citizenStores.get(citizen);
+      if(!store||store.concepts.length<MIN_BASE_RECORDS){snapshot.push(citizen);continue;}
+      const known=citizen.knownEntityIds;
+      const invalidated=store.baseKnown!==known||store.knownRevision!==columnStorage.get(known)?.revision;
+      if(!store.base||invalidated||store.changedRows.size>=MIN_BASE_RECORDS||
+        known.length-store.base.knownLength>=MIN_BASE_RECORDS){
+        const built=await store.encodeBase(known);
+        if(!built){
+          store.bindBase(null,null);
+          snapshot.push(citizen);
+          continue;
+        }
+        const {base,bytes}=built;
+        await stage(bytes,base.id);
+        written++;
+        this.sqlRowsWritten++;
+        this.bins.set(base.id,{id:base.id,size:base.size,sha256:base.id});
+        store.bindBase(base,known);
+        if(written%4===0)await yieldRuntime();
+      }
+      snapshot.push({...citizen,knownEntityIds:known.slice(store.base.knownLength)});
+    }
+    return {snapshot,written};
+  }
   stagedBinCount(){
     this.flush();let count=0,size=0;
     for(const p of this.pages.values())if(p.bytes){if(size&&size+p.bytes.length>BIN_BYTES){count++;size=0;}
@@ -479,6 +590,7 @@ export class KnowledgeArchive {
       const {store,index}=handles[offset],old=store.rows[index];
       if(old)this.releasePage(old);
       store.rows[index]=id;store.offsets[index]=offset;
+      if(store.base)store.changedRows.add(index);
       const pending=store.dirty.get(index);
       if(pending){this.dirtyCodeUnits-=pending.units;store.dirty.delete(index);}
     }
@@ -554,7 +666,7 @@ export class KnowledgeArchive {
     store.conceptMembership=null;
     store.entities=new SharedStringColumn(this,saved.entities);
     store.rows=indexColumn(saved.rows);
-    store.offsets=indexColumn(saved.offsets);
+    store.offsets=indexColumn(saved.offsets,false,1);
     store.sourceCounts=indexColumn(saved.sourceCounts,false,1);
     store.active=indexColumn(saved.active,true);
     store.fallbackIds=new Map(saved.fallbackIds.map(([index,id])=>[index,this.internIndexString(id)]));
@@ -649,6 +761,28 @@ class ArchivedKnowledge {
       }
     }),store);
   }
+  bindBase(base,known){
+    this.base=base;
+    this.baseKnown=known;
+    this.knownRevision=columnStorage.get(known)?.revision;
+    this.changedRows=new Set();
+  }
+  async encodeBase(known){
+    const column=columnStorage.get(known);
+    if(!column)return null;
+    const ids=column.batch(0,known.length);
+    if(ids.some(id=>typeof id!=='string'))return null;
+    const saved={known:ids,concepts:[...this.concepts],entities:[...this.entities],
+      undefinedConcepts:undefinedConcepts(this.concepts),rows:this.rows,offsets:this.offsets,
+      active:this.active,sourceCounts:this.sourceCounts};
+    const raw=encoder.encode(JSON.stringify(saved));
+    if(raw.byteLength>MAX_BASE_BYTES)return null;
+    const compressed=new Response(raw).body.pipeThrough(new CompressionStream('gzip'));
+    const bytes=new Uint8Array(await new Response(compressed).arrayBuffer());
+    if(bytes.length>BIN_BYTES)return null;
+    return {bytes,base:{id:await digestHex(bytes),size:bytes.length,rawBytes:raw.byteLength,
+      length:this.concepts.length,knownLength:known.length}};
+  }
   checkpointValue(directory){
     if(this.dirty.size)throw new Error('knowledge_checkpoint_unflushed');
     if(directory){
@@ -673,6 +807,14 @@ class ArchivedKnowledge {
         activeBits:checkpointColumn(p.activeBits.length,i=>p.activeBits[i])});
       directory?.pages.add(id);
     }
+    if(directory?.incremental&&this.base){
+      const changes=[...this.changedRows].sort((a,b)=>a-b).map(index=>({
+        index,concepts:this.concepts.at(index),entities:this.entities.at(index),
+        rows:this.rows[index],offsets:this.offsets[index],sourceCounts:this.sourceCounts[index],active:this.active[index],
+      }));
+      return {format:DELTA_FORMAT,base:this.base,changes,length:this.concepts.length,
+        fallbackIds:[...this.fallbackIds],pages,bins:[...bins].map(id=>this.archive.bins.get(id))};
+    }
     const concepts=checkpointColumn(this.concepts.length,i=>this.concepts.at(i));
     const entities=checkpointColumn(this.entities.length,i=>this.entities.at(i));
     return {format:'knowledge-packed-v2',concepts,undefinedConcepts:undefinedConcepts(this.concepts),active:this.active,entities,
@@ -680,6 +822,7 @@ class ArchivedKnowledge {
       bins:[...bins].map(id=>this.archive.bins.get(id))};
   }
   indexEntry(index,entry){
+    this.recentRecords?.delete(index);
     const was=this.active[index],concept=this.concepts.at(index);
     const oldEntities=this.entities.at(index);
     const oldCode=this.concepts.readCode(index);
@@ -735,7 +878,7 @@ class ArchivedKnowledge {
   hasConceptCode(code,concept){
     if(code===1)return this.firstActiveConcept(code,concept)!==-1;
     if(!this.conceptMembership){
-      this.conceptMembership=new CodeMembership();
+      this.conceptMembership=new CodeMembership(this.archive.columnStrings.length);
       const readActive=columnStorage.get(this.active).read;
       for(let i=0;i<this.concepts.length;i++)if(readActive(i))this.conceptMembership.set(this.concepts.readCode(i),true);
     }
@@ -796,6 +939,29 @@ class ArchivedKnowledge {
   }
   recent(limit){const entries=[];for(let i=this.concepts.length-1;i>=0&&entries.length<limit;i--)
     if(this.active[i])entries.push(this.view(i));return entries.reverse();}
+  recentSnapshots(limit){
+    // A public projection needs a few records from many different pages.
+    // Retain detached text for that moving window, never whole evidence graphs.
+    const records=[],next=new Map();
+    let units=0;
+    for(let i=this.concepts.length-1;i>=0&&records.length<limit;i--){
+      if(!this.active[i])continue;
+      const dirty=this.dirty.get(i);
+      if(dirty){records.push(dirty.entry);continue;}
+      let text=this.recentRecords?.get(i);
+      if(!text){
+        const id=this.rows[i],offset=this.offsets[i];
+        const source=this.archive.readSerializedPage(id),ends=this.archive.pages.get(id).ends;
+        text=ownedString(source.slice(offset?ends[offset-1]+1:1,ends[offset]));
+      }
+      const entry=JSON.parse(text);
+      if(entry.concept!==this.concepts.at(i)||entry.active===false)throw new Error('knowledge_page_record_mismatch');
+      records.push(entry);
+      if(units+text.length<=16384){next.set(i,text);units+=text.length;}
+    }
+    this.recentRecords=next;
+    return records.reverse();
+  }
   activeConcepts(){
     const active=[];
     for(let i=0;i<this.concepts.length;i++)if(this.active[i])active.push(this.concepts.at(i));

@@ -5,8 +5,52 @@ import {KnowledgeArchive,knowledgeColumnBatch} from '../worker/src/knowledge-arc
 import {encodeWorldSnapshotParts,decodeSnapshot,decodeWorldSnapshot} from '../worker/src/persistence.js';
 import {sqliteStorage,wake} from './helpers/sovereign-sqlite.mjs';
 import {remembersEntity} from '../world/epistemics.js';
+import {knowledgeStorage} from '../world/knowledge-storage.js';
 
 const mode='shared-indices-v1';
+test('immutable index bases survive slot changes, edits, new records and cold recovery',async t=>{
+  const {storage,instance}=await fixture(t,{count:4300,citizens:2});
+  const [first,other]=instance.world.citizens;
+  const base=knowledgeStorage(first.knowledge).base;
+  assert.ok(base?.id);
+  first.knowledge[17].active=false;
+  first.knowledge[37].concept='changed';
+  first.knowledge.push({concept:'new',active:true,confidence:.9,provenance:[{kind:'observation',eventId:'new-proof'}]});
+  first.knownEntityIds.push('only-first');
+  other.knownEntityIds[35]='only-other';
+  await instance.persist({forceSeal:true});
+  assert.equal(knowledgeStorage(first.knowledge).base.id,base.id);
+  const {instance:second}=await wake(storage);
+  const [reloaded,peer]=second.world.citizens;
+  assert.equal(reloaded.knowledge[17].active,false);
+  assert.equal(reloaded.knowledge[37].concept,'changed');
+  assert.equal(reloaded.knowledge.at(-1).provenance[0].eventId,'new-proof');
+  assert.equal(reloaded.knownEntityIds.at(-1),'only-first');
+  assert.equal(peer.knownEntityIds[35],'only-other');
+  assert.equal(remembersEntity(peer,'only-first'),false);
+  reloaded.knowledge[37].confidence=.3;
+  await second.persist({forceSeal:true});
+  const third=(await wake(storage)).instance;
+  assert.equal(third.world.citizens[0].knowledge[37].confidence,.3);
+  assert.equal(third.world.citizens[0].knowledge.length,4301);
+  assert.equal(knowledgeStorage(third.world.citizens[0].knowledge).base.id,base.id);
+  storage.sql.exec('DELETE FROM knowledge_bins WHERE id=?',base.id);
+  await assert.rejects(wake(storage),/sovereign_world_snapshot_unavailable_below_clock_guard/);
+});
+
+test('wide dictionary codes retain colliding low words across the first post-recovery write',()=>{
+  const archive=new KnowledgeArchive(null);
+  const ids=Array.from({length:66000},(_,i)=>'id-'+i);
+  const citizen={knowledge:[],knownEntityIds:ids};
+  archive.attach(citizen);
+  const list=citizen.knownEntityIds;
+  assert.equal(list.includes(ids[0],1),false);
+  assert.equal(list.includes(ids[65536],1),true);
+  list.push('new');
+  assert.equal(list[65536],ids[65536]);
+  assert.equal(list.at(-1),'new');
+  assert.deepEqual(knowledgeColumnBatch(list)(65534,65538),ids.slice(65534,65538));
+});
 async function packed(world,options={}){
   return encodeWorldSnapshotParts(world,{packedKnowledge:mode,...options});
 }
