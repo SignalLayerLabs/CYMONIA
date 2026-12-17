@@ -291,6 +291,7 @@ export class KnowledgeArchive {
     this.cache=new Map();this.cachedCodeUnits=0;this.stores=new Set();
     this.serializedCache=new Map();this.serializedCodeUnits=0;
     this.dirtyCodeUnits=0;this.pageRefs=new Map();this.pageCounts=new Map();this.pageReads=0;
+    this.offsetCache=new Map();
     this.deadPages=new Set();
     this.entityMatchCache=new Map();this.entityMatchIndices=0;
     this.columnStrings=[null,undefined];this.columnStringCodes=new CompactStringIndex(this.columnStrings);
@@ -299,7 +300,7 @@ export class KnowledgeArchive {
   }
   dispose(){
     this.pages.clear();this.cache.clear();this.serializedCache.clear();this.stores.clear();this.citizenStores=new WeakMap();
-    this.pageRefs.clear();this.pageCounts.clear();
+    this.pageRefs.clear();this.pageCounts.clear();this.offsetCache.clear();
     this.deadPages.clear();
     this.entityMatchCache.clear();this.entityMatchIndices=0;
     this.columnStrings.length=0;this.columnStringCodes=new CompactStringIndex(this.columnStrings);
@@ -419,6 +420,7 @@ export class KnowledgeArchive {
     // The duplicate concept columns only check aliasing during cold restore.
     // Keep the canonical citizen columns and the verified immutable page data.
     for(const page of this.pages.values())if(page.conceptAliases){page.conceptAliases=null;delete page.otherAliases;}
+    if(this.pages.size>=8192)for(const page of this.pages.values())page.ends=null;
   }
   backingFingerprint(){
     const bins=this.referencedBins().sort().map(id=>[id,this.bins.get(id)?.size]);
@@ -476,6 +478,16 @@ export class KnowledgeArchive {
       this.restore(citizen);
       const store=this.citizenStores.get(citizen);
       store.bindBase(base,citizen.knownEntityIds);
+      if(delta.recent){
+        const recent=new Map();
+        let units=0;
+        for(const [index,text] of delta.recent){
+          if(!Number.isSafeInteger(index)||index<0||index>=delta.length||typeof text!=='string'||
+            (units+=text.length)>16384)throw new Error('knowledge_recent_invalid');
+          recent.set(index,ownedString(text));
+        }
+        store.recentRecords=recent;
+      }
       for(const row of changes)store.changedRows.add(row.index);
       if(citizen.alive===false&&bytes[3]===0){
         if(!changes.length){
@@ -570,6 +582,34 @@ export class KnowledgeArchive {
     if(hash32(text)!==encoded.checksum)throw new Error('knowledge_page_checksum');
     return text;
   }
+  pageEnds(id,text){
+    const page=this.pages.get(id);
+    if(!page)throw new Error('knowledge_page_missing');
+    if(page.ends)return page.ends;
+    const cached=this.offsetCache.get(id);
+    if(cached)return cached;
+    // The immutable page already contains all boundaries. Only top-level
+    // separators count. Offsets are UTF-16 indices, as in the original writer.
+    text??=this.pageText(id);
+    const ends=new Uint32Array(this.pageCounts.get(id));
+    let depth=0,quoted=false,count=0;
+    for(let i=1;i<text.length-1;i++){
+      const code=text.charCodeAt(i);
+      if(quoted){
+        if(code===92)i++;
+        else if(code===34)quoted=false;
+      }else if(code===34)quoted=true;
+      else if(code===91||code===123)depth++;
+      else if(code===93||code===125)depth--;
+      else if(code===44&&depth===0)ends[count++]=i;
+    }
+    ends[count++]=text.length-1;
+    if(count!==ends.length||depth||quoted||hash32(ends.join(','))!==page.endsChecksum)
+      throw new Error('knowledge_page_offsets_invalid');
+    this.offsetCache.set(id,ends);
+    if(this.offsetCache.size>16)this.offsetCache.delete(this.offsetCache.keys().next().value);
+    return ends;
+  }
   readSerializedPage(id){
     let text=this.serializedCache.get(id);
     const page=this.pages.get(id);
@@ -577,7 +617,7 @@ export class KnowledgeArchive {
     const cached=text!==undefined;
     if(cached){this.serializedCache.delete(id);this.serializedCache.set(id,text);}
     else{text=this.pageText(id);this.pageReads++;}
-    const ends=page.ends;
+    const ends=this.pageEnds(id,text);
     if(hash32(ends.join(','))!==page.endsChecksum||page.activeBits.length!==Math.ceil(ends.length/8)||
       !ends.length||ends[ends.length-1]!==text.length-1||text[0]!=='['||text.at(-1)!==']')throw new Error('knowledge_page_offsets_invalid');
     let start=1;
@@ -594,6 +634,7 @@ export class KnowledgeArchive {
     this.cache.clear();this.cachedCodeUnits=0;
   }
   releaseReadCaches({dropLookupIndexes=false}={}){
+    this.offsetCache.clear();
     // Packed checkpoint encoding reads directory metadata, never bin bodies.
     // After staging, discard these reloadable copies before allocating gzip
     // and SQLite buffers. Pending pages and every durable descriptor remain.
@@ -610,7 +651,7 @@ export class KnowledgeArchive {
     }
   }
   recordUnits(id,offset){
-    const ends=this.pages.get(id)?.ends;
+    const ends=this.pageEnds(id);
     if(!ends||!Number.isInteger(offset)||offset<0||offset>=ends.length)throw new Error('knowledge_page_offsets_invalid');
     return ends[offset]-(offset?ends[offset-1]+1:1);
   }
@@ -692,17 +733,20 @@ export class KnowledgeArchive {
     for(const p of saved.pages){
       if(legacy){restoreAbsentConcepts(p.concepts,p.undefinedConcepts);legacyPages.set(p.id,p.concepts);}
       const {id,binId,offset,length,rawBytes,checksum,ends,endsChecksum,concepts,activeBits}=p,bin=this.bins.get(binId);
+      const count=Array.isArray(ends)?ends.length:p.records;
       if(!Number.isSafeInteger(id)||id<1||!bin||!Number.isInteger(offset)||offset<0||!Number.isInteger(length)||length<1||offset+length>bin.size||
-        !Number.isInteger(rawBytes)||rawBytes<2||rawBytes>1_500_002||!Array.isArray(ends)||legacy&&(!Array.isArray(concepts)||ends.length!==concepts.length)||
-        !Array.isArray(activeBits)||activeBits.length!==Math.ceil(ends.length/8)||hash32(ends.join(','))!==endsChecksum)throw new Error('knowledge_page_descriptor_invalid');
+        !Number.isInteger(rawBytes)||rawBytes<2||rawBytes>1_500_002||!Number.isSafeInteger(count)||count<=0||count>PAGE_UNITS||
+        legacy&&(!Array.isArray(concepts)||!Array.isArray(ends)||count!==concepts.length)||
+        !Array.isArray(activeBits)||activeBits.length!==Math.ceil(count/8)||!Number.isInteger(endsChecksum)||
+        (ends!==undefined&&(!Array.isArray(ends)||hash32(ends.join(','))!==endsChecksum)))throw new Error('knowledge_page_descriptor_invalid');
       const prior=this.pages.get(id);
       if(prior&&(prior.binId!==binId||prior.offset!==offset||prior.length!==length||prior.checksum!==checksum||prior.endsChecksum!==endsChecksum))throw new Error('knowledge_page_descriptor_conflict');
       if(!prior){
-        const EndColumn=rawBytes<65536&&ends.every(end=>Number.isSafeInteger(end)&&end>=0&&end<=0xffff)
+        const EndColumn=rawBytes<65536&&ends?.every(end=>Number.isSafeInteger(end)&&end>=0&&end<=0xffff)
           ?Uint16Array:Uint32Array;
-        this.pages.set(id,{binId,offset,length,rawBytes,checksum,ends:new EndColumn(ends),endsChecksum,
-          conceptAliases:new Uint16Array(ends.length),activeBits:new Uint8Array(activeBits)});
-        this.pageRefs.set(id,0);this.pageCounts.set(id,ends.length);}
+        this.pages.set(id,{binId,offset,length,rawBytes,checksum,ends:ends?new EndColumn(ends):null,endsChecksum,
+          conceptAliases:new Uint16Array(count),activeBits:new Uint8Array(activeBits)});
+        this.pageRefs.set(id,0);this.pageCounts.set(id,count);}
       this.nextPageId=Math.max(this.nextPageId,id+1);
     }
     const n=saved.concepts.length;
@@ -717,7 +761,7 @@ export class KnowledgeArchive {
     store.fallbackIds=new Map(saved.fallbackIds.map(([index,id])=>[index,this.internIndexString(id)]));
     for(let i=0;i<n;i++){
       const rowId=store.rows[i],page=this.pages.get(rowId),offset=store.offsets[i];
-      if(!page||!Number.isInteger(offset)||offset<0||offset>=page.ends.length||legacy&&legacyPages.get(rowId)[offset]!==store.concepts.at(i)||
+      if(!page||!Number.isInteger(offset)||offset<0||offset>=this.pageCounts.get(rowId)||legacy&&legacyPages.get(rowId)[offset]!==store.concepts.at(i)||
         Boolean(page.activeBits[offset>>3]&(1<<(offset&7)))!==store.active[i]||!Number.isSafeInteger(store.sourceCounts[i])||store.sourceCounts[i]<0)throw new Error('knowledge_index_record_mismatch');
       if(page.conceptAliases){
         // Zero marks an unclaimed offset. The shifted dictionary code retains
@@ -771,7 +815,7 @@ export class KnowledgeArchive {
       if(serialized!==undefined){this.serializedCodeUnits-=serialized.length;this.serializedCache.delete(id);}
       this.backingBytes-=this.pages.get(id).bytes?.byteLength||0;this.pages.delete(id);
       const page=this.cache.get(id);if(page){this.cachedCodeUnits-=page.units;this.cache.delete(id);}
-      this.pageRefs.delete(id);this.pageCounts.delete(id);}
+      this.pageRefs.delete(id);this.pageCounts.delete(id);this.offsetCache.delete(id);}
     dead.clear();
   }
   releasePage(id){
@@ -847,8 +891,9 @@ class ArchivedKnowledge {
         bins.add(p.binId);
         directory?.bins.add(p.binId);
       }
+      const ends=directory?.incremental&&this.base?null:this.archive.pageEnds(id);
       pages.push({id,binId:p.binId,offset:p.offset,length:p.length,rawBytes:p.rawBytes,checksum:p.checksum,
-        ends:checkpointColumn(p.ends.length,i=>p.ends[i]),endsChecksum:p.endsChecksum,
+        ...(ends?{ends:checkpointColumn(ends.length,i=>ends[i])}:{records:this.archive.pageCounts.get(id)}),endsChecksum:p.endsChecksum,
         activeBits:checkpointColumn(p.activeBits.length,i=>p.activeBits[i])});
       directory?.pages.add(id);
     }
@@ -858,6 +903,7 @@ class ArchivedKnowledge {
         rows:this.rows[index],offsets:this.offsets[index],sourceCounts:this.sourceCounts[index],active:this.active[index],
       }));
       return {format:DELTA_FORMAT,base:this.base,changes,length:this.concepts.length,
+        recent:this.recentRecords?[...this.recentRecords]:undefined,
         fallbackIds:[...this.fallbackIds],pages,bins:[...bins].map(id=>this.archive.bins.get(id))};
     }
     const concepts=checkpointColumn(this.concepts.length,i=>this.concepts.at(i));
@@ -996,7 +1042,7 @@ class ArchivedKnowledge {
       let text=this.recentRecords?.get(i);
       if(!text){
         const id=this.rows[i],offset=this.offsets[i];
-        const source=this.archive.readSerializedPage(id),ends=this.archive.pages.get(id).ends;
+        const source=this.archive.readSerializedPage(id),ends=this.archive.pageEnds(id,source);
         text=ownedString(source.slice(offset?ends[offset-1]+1:1,ends[offset]));
       }
       const entry=JSON.parse(text);
@@ -1064,7 +1110,8 @@ class ArchivedKnowledge {
       for(const [id,indexes] of groups){
         const text=this.archive.readSerializedPage(id),page=this.archive.pages.get(id);
         for(const i of indexes){
-          const offset=this.offsets[i],end=page.ends[offset],begin=offset?page.ends[offset-1]+1:1;
+          const ends=this.archive.pageEnds(id,text);
+          const offset=this.offsets[i],end=ends[offset],begin=offset?ends[offset-1]+1:1;
           const active=Boolean(page.activeBits[offset>>3]&(1<<(offset&7)));
           // V8 slices otherwise pin every inflated page touched by a sparse window.
           const record=ownedString(text.slice(begin,end)),entry=JSON.parse(record);

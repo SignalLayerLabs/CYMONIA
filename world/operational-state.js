@@ -1,7 +1,8 @@
 const MAX_ACTIONS=1024;
 const RECENT_ACTIONS=256;
-const MAX_PLANS_PER_CITIZEN=64;
-const RECENT_PLANS_PER_CITIZEN=16;
+// Deliberation and workshop learning use the most recent twelve plans.
+const MAX_PLANS_PER_CITIZEN=20;
+const RECENT_PLANS_PER_CITIZEN=12;
 const MAX_EXPERIMENTS=256;
 const RECENT_EXPERIMENTS=64;
 
@@ -28,16 +29,23 @@ export function compactOperationalState(world){
     world.actions=retained.reverse();
   }
 
-  const currentPlans=new Map(world.actions.filter(a=>a.status==='active'&&a.planId).map(a=>[a.actorId,a.planId]));
+  const currentPlans=new Map();
+  for(const action of world.actions){
+    if(action.status!=='active')continue;
+    const ids=currentPlans.get(action.actorId)??new Set();
+    if(action.planId)ids.add(action.planId);
+    if(action.payload?.sourcePlanId)ids.add(action.payload.sourcePlanId);
+    currentPlans.set(action.actorId,ids);
+  }
   for(const citizen of world.citizens){
     if(!Array.isArray(citizen.plans))continue;
     citizen.planSequence=nextSequence(citizen.planSequence,citizen.plans.length);
     if(citizen.plans.length<=MAX_PLANS_PER_CITIZEN)continue;
-    const currentId=currentPlans.get(citizen.id),retained=[];
+    const protectedIds=currentPlans.get(citizen.id),retained=[];
     let recent=0;
     for(let i=citizen.plans.length-1;i>=0;i--){
       const plan=citizen.plans[i];
-      if(plan.id===currentId)retained.push(plan);
+      if(protectedIds?.has(plan.id))retained.push(plan);
       else if(recent<RECENT_PLANS_PER_CITIZEN){retained.push(plan);recent++;}
     }
     citizen.plans=retained.reverse();

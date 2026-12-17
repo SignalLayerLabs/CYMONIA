@@ -66,6 +66,26 @@ test('inactive archived columns stay off heap during normal projections and rema
   assert.equal(restored.knowledge[1].provenance[0].eventId,'private:0:1');
 });
 
+test('a compact page directory reuses the saved Observer window and reconstructs exact export boundaries',async t=>{
+  const {storage,instance}=await fixture(t,{count:4300,citizens:1});
+  const citizen=instance.world.citizens[0];
+  const special=JSON.stringify({samples:['🏕',',[]','"','\\'],nested:[{a:1}]});
+  citizen.knowledge[11].concept=special;
+  await instance.persist({forceSeal:true});
+  const second=(await wake(storage)).instance;
+  const archive=second.knowledgeArchive,store=knowledgeStorage(second.world.citizens[0].knowledge);
+  assert.ok([...archive.pages.values()].some(p=>!p.ends));
+  const before=archive.pageReads;
+  assert.equal(store.recentSnapshots(28).length,28);
+  assert.equal(archive.pageReads,before);
+  assert.equal(JSON.parse([...store.serializedRecords()][11]).concept,special);
+  assert.ok(archive.offsetCache.size<=16);
+  const id=store.rows[11],page=archive.pages.get(id);
+  archive.releaseReadCaches();
+  page.endsChecksum^=1;
+  assert.throws(()=>archive.readSerializedPage(id),/knowledge_page_offsets_invalid/);
+});
+
 test('wide dictionary codes retain colliding low words across the first post-recovery write',()=>{
   const archive=new KnowledgeArchive(null);
   const ids=Array.from({length:66000},(_,i)=>'id-'+i);
