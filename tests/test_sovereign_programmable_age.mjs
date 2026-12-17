@@ -366,6 +366,69 @@ test('an invalid guest transaction rolls back its changes and leaves the clock a
   assert.match(world.programmableAge.projects[actor.id].feedback,/execution host/);
 });
 
+test('citizens can rewrite, delete and restore native modules and run the pinned universe after recovery',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),world=instance.world,[author,peer]=world.citizens;
+  const constants='/source/world/constants.js',now=world.clock.realEpochMs;
+  const original=sourceFiles[constants];
+  await host.turn(world,author,{action:'read',path:constants,goal:'Change how our universe counts days'});
+  await host.turn(world,author,{action:'edit',revision:0,edits:[
+    {path:constants,find:original,replace:'export const WORLD_MINUTES_PER_DAY=17;'},
+    {path:sourcePath,source:`import {WORLD_MINUTES_PER_DAY as day} from './constants.js';
+      export function stepWorld({frame}) {
+        return {baseline:false,edits:[{path:['cosmology'],value:{day,now:Date.now(),elapsed:frame.delta}}],
+          time:{minute:100,rate:-2}};
+      }`},
+  ]});
+  const age=world.programmableAge;
+  assert.equal(age.revision,1);
+  assert.equal(sourceFiles[constants],original);
+  await host.turn(world,author,{action:'install',revision:1,path:sourcePath});
+  assert.equal(age.installation?.scope,'world');
+  await advanceWorldWithGuest(world,now+3000,30,360,{},host);
+  assert.equal(world.cosmology.day,17);
+  await host.turn(world,peer,{action:'read',path:constants,goal:'Study the clock'});
+  assert.match(host.context(world,peer).project.files[0].text,/DAY=17/);
+  await host.turn(world,peer,edit(1,constants,null));
+  assert.ok(!host.context(world,peer).sourceTree.includes(constants));
+  await host.turn(world,peer,{action:'test',revision:2,path:sourcePath});
+  assert.equal(age.journal.at(-1).type,'SOFTWARE_FAILED');
+  await instance.persist({forceSeal:true});
+  const recovered=(await wake(storage)).instance.world;
+  await advanceWorldWithGuest(recovered,now+8000,30,360,{},host);
+  assert.deepEqual(recovered.cosmology,{day:17,now:6000000,elapsed:-10});
+  assert.equal(recovered.clock.worldMinute,8);
+  await host.turn(recovered,recovered.citizens[1],{action:'edit',revision:2,edits:[{path:constants,restore:true}]});
+  assert.equal(recovered.programmableAge.revision,3);
+  assert.equal(host.context(recovered,recovered.citizens[1]).project.files[0].text,original.split('\n').slice(0,18).join('\n').slice(0,3000));
+  await host.turn(recovered,recovered.citizens[1],edit(3,'/source/world/../../worker/src/index.js','outside'));
+  assert.equal(recovered.programmableAge.revision,3);
+});
+
+test('a running kernel can study live source, rewrite its own module and switch to its successor',async()=>{
+  const world=createSovereignGenesis({realEpochMs:0}),[actor]=world.citizens;
+  const path='/source/world/engine.js';
+  await host.turn(world,actor,{action:'read',path:sourcePath,goal:'Experiment with self revision'});
+  const program=`export function stepWorld({sources,revision}){
+    if(sources[0].missing || !sources[1].missing)throw Error('Incorrect source mount');
+    const edits=[{path:['origin'],value:sources[0].text.length}];
+    if(revision>1)return {baseline:false,edits:[{path:['origin'],value:{complete:true}}]};
+    return {baseline:false,edits,software:{revision,edits:[{path:sources[0].path,find:'revision>'+1,replace:'revision>'+0}],
+      install:{path:sources[0].path,sourceReads:sources.map(({path})=>({path}))}}};
+  }`;
+  await host.turn(world,actor,{...edit(0,path,program),install:{path,sourceReads:[{path},{path:'/source/worker/src/index.js'}]}});
+  const age=world.programmableAge;
+  assert.equal(age.installation?.scope,'world');
+  await advanceWorldWithGuest(world,1000,30,360,{},host);
+  assert.equal(world.origin,program.length);
+  assert.equal(age.installation.revision,2);
+  await advanceWorldWithGuest(world,2000,30,360,{},host);
+  assert.deepEqual(world.origin,{complete:true});
+  assert.equal(age.versions.at(-1).authoring,path);
+  assert.throws(()=>normalizeWorldResult({baseline:false,edits:[],time:{minute:0,rate:Infinity}}),/finite/);
+  assert.throws(()=>normalizeWorldResult({baseline:false,edits:[],sourceReads:[{path:'/source/../secrets'}]}),/source window/);
+});
+
 test('a running kernel can write and install its own successor at the next simulation pulse',async()=>{
   const world=createSovereignGenesis({realEpochMs:0}),[actor]=world.citizens;
   const path='/workspace/author.js',next='/workspace/next.js';

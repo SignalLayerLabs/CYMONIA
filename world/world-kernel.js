@@ -93,6 +93,16 @@ function validateData(value,depth=0){
   }
 }
 
+export function normalizeSourceReads(reads=[]){
+  if(!Array.isArray(reads)||reads.length>8)throw new Error('Request up to eight file windows per frame');
+  return reads.map(item=>{
+    const path=item?.path,start=item?.start??0;
+    if(typeof path!=='string'||path.length>160||!Number.isSafeInteger(start)||start<0||
+      !/^\/(source\/|workspace\/)/.test(path)||path.includes('..'))throw new Error('Invalid source window');
+    return {path,start};
+  });
+}
+
 export function normalizeWorldResult(result){
   if(!record(result)||typeof result.baseline!=='boolean'||!Array.isArray(result.edits)||result.edits.length>MAX_EDITS)
     throw new Error('Return {baseline, edits, reads?, realm?} within the world frame budget');
@@ -107,20 +117,18 @@ export function normalizeWorldResult(result){
     return {path,value:edit.value};
   });
   if(own(result,'realm'))validateData(result.realm);
+  const {time}=result;
+  if(time!==undefined&&time!==null&&(!record(time)||!Number.isFinite(time.minute)||!Number.isFinite(time.rate)
+    ||!Number.isFinite(time.minute*60000)||!Number.isFinite(time.rate*60000)))
+    throw new Error('Use finite minute and rate values for the simulation clock, or null to reset it');
   const software=result.software;
   if(software!==undefined&&(!record(software)||!Number.isSafeInteger(software.revision)||!Array.isArray(software.edits)||
     !software.edits.length||software.edits.length>MAX_EDITS||
     (software.install!==undefined&&(!record(software.install)||typeof software.install.path!=='string'))))
     throw new Error('Software publication requires {revision, edits, install?}');
   return {baseline:result.baseline,edits,reads:result.reads===undefined?undefined:normalizeWorldReads(result.reads),
-    realm:result.realm,software};
-}
-
-function compatible(before,next){
-  if(before==null)return true;
-  if(Array.isArray(before))return Array.isArray(next);
-  if(record(before))return record(next);
-  return typeof before===typeof next;
+    sourceReads:result.sourceReads===undefined?undefined:normalizeSourceReads(result.sourceReads),
+    realm:result.realm,software,time:time==null?time:{minute:time.minute,rate:time.rate}};
 }
 
 function writeEdit(world,{path,value,remove},undo,detachedLists){
@@ -144,8 +152,6 @@ function writeEdit(world,{path,value,remove},undo,detachedLists){
   const exists=own(parent,last),previous=parent[last];
   if(remove&&!exists)throw new Error('Cannot remove a missing world value');
   if(!remove&&exists&&Object.is(previous,value))return false;
-  if(!remove&&exists&&!compatible(previous,value)&&path.length===1)
-    throw new Error('Keep the top-level world data shape compatible with the Observer');
   if(path[0]==='citizens'&&path[2]==='knownEntityIds'&&path.length===4&&Array.isArray(parent)&&!detachedLists.has(parent)){
     // Mature membership lists can use an append-only adapter. Edit a regular
     // array once per transaction so an append or removal can be rolled back.

@@ -50,7 +50,7 @@ export function executeGuest(machine,{path,entry,input,readFile,seed=1,minute=0}
     check(context.evalCode(`
       (() => {
         let seed = ${Number(seed)>>>0};
-        const now = ${Math.trunc(minute)*60000};
+        const now = ${Math.trunc(minute*60000)};
         const OriginalDate = Date;
         globalThis.Date = class extends OriginalDate {
           constructor(...args) { super(...(args.length ? args : [now])); }

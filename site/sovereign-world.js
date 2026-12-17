@@ -477,6 +477,7 @@ function renderProgrammableAge(){
   out.innerHTML=`
     <p>${label(age.discovered.actorId)} discovered programmable source · ${esc(dateLabel(age.discovered.worldMinute))}</p>
     <h3>Active world rule</h3>
+    ${age.time&&rule?.scope==='world'?`<p>Program clock · minute ${Number(age.time.minute)+((Number(state.world.clock.worldMinute)-Number(age.time.anchor))*Number(age.time.rate))} · rate ${Number(age.time.rate)}×</p>`:''}
     ${rule?`<p><code>${esc(rule.path)}</code> · ${rule.scope==='world'?'World kernel':'Climate'} · revision ${Number(rule.revision)} · ${label(rule.actorId)}</p>
       <p>${rule.fault?esc(rule.fault):`${Number(rule.applied||0)} executions${rule.changes?.length?' · first changed '+esc(rule.changes.join(', ')):''}`}</p>`:'<p>No world rule installed.</p>'}
     <h3>Projects</h3>
@@ -485,7 +486,7 @@ function renderProgrammableAge(){
     ${files.length?files.map(file=>sourceButton(file.path,file.hash)).join(' '):'<p>No files committed.</p>'}
     <h3>Revision history</h3>
     ${versions.length?[...versions].reverse().map(v=>`<p>Revision ${Number(v.revision)} · parent ${Number(v.parent)} · ${label(v.authorId)}<br>
-      ${v.changes.map(change=>change.hash?sourceButton(change.path,change.hash):`Removed ${esc(change.path)}`).join(' ')}</p>`).join(''):'<p>No revisions recorded.</p>'}
+      ${v.changes.map(change=>change.hash?sourceButton(change.path,change.hash):`${change.restored?'Restored':'Removed'} ${esc(change.path)}`).join(' ')}</p>`).join(''):'<p>No revisions recorded.</p>'}
     <h3>World releases</h3>
     ${releases.length?[...releases].reverse().map(release=>`<p><b>${esc(DEVELOPMENT_EVENTS[release.type])}</b> · ${label(release.actorId)}
       <small>${esc(dateLabel(release.worldMinute))} · revision ${Number(release.revision)}${release.path?' · '+esc(release.path):''}</small>

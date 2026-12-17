@@ -44,6 +44,15 @@ test('legacy operational history compacts without losing a live multi-step plan 
   assert.equal(plan.cursor,1);
 });
 
+test('plan compaction keeps a live development input and twelve recent learning examples',()=>{
+  const world=createSovereignGenesis({realEpochMs:0}),actor=world.citizens[0];
+  actor.plans=Array.from({length:42},(_,i)=>({id:'plan:'+i,status:'completed'}));
+  world.actions.push({actorId:actor.id,status:'active',planId:'plan:2',payload:{sourcePlanId:'plan:1'}});
+  compactOperationalState(world);
+  assert.deepEqual(actor.plans.map(p=>p.id),['plan:1','plan:2',...Array.from({length:12},(_,i)=>'plan:'+(30+i))]);
+  assert.equal(actor.planSequence,42);
+});
+
 test('experiment compaction preserves learned evidence and uses monotonic IDs across reloads',()=>{
   const w=createSovereignGenesis({realEpochMs:0}),c=w.citizens[0];
   const ids=new Set();

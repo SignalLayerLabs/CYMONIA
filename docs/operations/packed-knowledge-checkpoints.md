@@ -29,6 +29,18 @@ most 2,048 entries and 524,288 code units. The catch-up scheduler uses the
 resident archive size as well as the compressed checkpoint size when
 deciding whether to advance for a second interval before saving.
 
+The incremental directory now stores the record count and original boundary
+checksum. Page text is immutable. A bounded cache reconstructs its UTF-16
+record boundaries on demand, checking both the page and offset hashes.
+Inline directories with explicit offsets remain readable. Preserve the reader
+for compact directories during any rollback. Each indexed citizen also saves
+the bounded recent-record cache so a cold Observer projection can reuse it.
+
+The runtime keeps a 2,048-event ledger window with the existing chain anchor
+and dialogue retention. Plan compaction runs above 20 entries and preserves
+the current plan, any source plan named by a live action, and twelve recent
+plans used for local learning. These windows do not truncate learned knowledge.
+
 ## Earlier checkpoint formats
 
 The October 8 runtime had a live scheduler but excessive simulation lag. Native
