@@ -6,7 +6,7 @@ import {CompactStringIndex} from '../../world/compact-string-index.js';
 
 const PAGE_UNITS=65536,CACHE_UNITS=524288,DIRTY_UNITS=524288;
 const BACKING_BYTES=32*1024*1024;
-const BIN_BYTES=1024*1024,BIN_CACHE_BYTES=8*1024*1024;
+const BIN_BYTES=1024*1024,BIN_CACHE_BYTES=2*1024*1024;
 const VERIFY_BATCH_BINS=32,VERIFY_BATCH_BYTES=512*1024;
 const INDEX_STRINGS=65536,INDEX_STRING_UNITS=2*1024*1024;
 const MIN_COMPACT_KNOWN_ENTITIES=512;
@@ -132,12 +132,33 @@ class SharedStringColumn {
     this.archive=archive;
     this.shareNestedStrings=shareNestedStrings;
     this.other=new Map();
+    this.load(source);
+  }
+  load(source){
     this.codes=indexColumn(source,false,2,(value,index)=>this.encode(value,index));
     this.readCode=columnStorage.get(this.codes).read;
     this.indexOfCode=columnStorage.get(this.codes).indexOf;
+    this.restore=null;
   }
-  get length(){return this.codes.length;}
-  get byteLength(){return columnStorage.get(this.codes).bytes();}
+  park(restore){
+    if(this.restore||this.length<=128)return;
+    const length=this.length,start=length-128;
+    const tail=Uint32Array.from({length:128},(_,i)=>this.readCode(start+i));
+    this.codes=null;
+    this.restore=restore;
+    this.parkedLength=length;
+    this.readCode=index=>{
+      if(index>=start)return tail[index-start];
+      this.load(restore());
+      return this.readCode(index);
+    };
+    this.indexOfCode=(value,from)=>{
+      this.load(restore());
+      return this.indexOfCode(value,from);
+    };
+  }
+  get length(){return this.codes?.length??this.parkedLength;}
+  get byteLength(){return this.codes?columnStorage.get(this.codes).bytes():128*4;}
   encode(value,index){
     this.other.delete(index);
     if(value===null)return 0;
@@ -149,7 +170,10 @@ class SharedStringColumn {
     }
     return 1;
   }
-  set(index,value){this.codes[index]=this.encode(value,index);}
+  set(index,value){
+    if(this.restore)this.load(this.restore());
+    this.codes[index]=this.encode(value,index);
+  }
   at(index){
     const code=this.readCode(index);
     return code===1?this.other.get(index):this.archive.columnStrings[code];
@@ -190,7 +214,6 @@ class CodeMembership {
 function compactEntityList(archive,values){
   // Live membership appends IDs and keeps the existing ordered array reads.
   const column=new SharedStringColumn(archive,values,false),read=i=>column.at(i);
-  const includesCode=columnStorage.get(column.codes).includes;
   let membership=null;
   const has=value=>{
     const code=value===null?0:archive.columnStringCodes.get(value);
@@ -215,7 +238,7 @@ function compactEntityList(archive,values){
   };
   const includes=(value,fromIndex)=>{
     const code=value===null?0:archive.columnStringCodes.get(value);
-    if(code!==undefined)return includesCode(code,fromIndex);
+    if(code!==undefined)return column.indexOfCode(code,fromIndex)!==-1;
     if(typeof value==='string')return false;
     return Array.prototype.includes.call(list,value,fromIndex);
   };
@@ -247,7 +270,7 @@ function compactEntityList(archive,values){
       throw new Error('known_entity_list_requires_contiguous_membership');
     },
   });
-  columnStorage.set(list,{read,revision:0,batch:(start,end)=>{
+  columnStorage.set(list,{read,revision:0,park:restore=>column.park(restore),batch:(start,end)=>{
     const result=new Array(end-start);
     for(let i=start;i<end;i++)result[i-start]=read(i);
     return result;
@@ -407,6 +430,20 @@ export class KnowledgeArchive {
     for(const store of this.stores)if(store.base)ids.add(store.base.id);
     return [...ids];
   }
+  // Cold columns only refer to an already verified immutable base. Keep this
+  // closure outside attachCheckpoint so it cannot retain decoded JSON or bins.
+  coldColumn(base,field){
+    return ()=>{
+      const bytes=this.readBin(base.id);
+      // CompressionStream writes the fixed ten-byte gzip header. Only park
+      // such bases, and check the content hash again before synchronous use.
+      const raw=inflateSync(bytes.subarray(10,-8),{out:new Uint8Array(base.rawBytes)});
+      if(raw.length!==base.rawBytes)throw new Error('knowledge_base_length_invalid');
+      const saved=JSON.parse(decoder.decode(raw));
+      if(field==='concepts')restoreAbsentConcepts(saved.concepts,saved.undefinedConcepts);
+      return saved[field];
+    };
+  }
   async attachCheckpoint(citizen){
     const delta=citizen.knowledge;
     if(delta?.format!==DELTA_FORMAT)return this.attach(citizen);
@@ -440,6 +477,14 @@ export class KnowledgeArchive {
       const store=this.citizenStores.get(citizen);
       store.bindBase(base,citizen.knownEntityIds);
       for(const row of changes)store.changedRows.add(row.index);
+      if(citizen.alive===false&&bytes[3]===0){
+        if(!changes.length){
+          store.concepts.park(this.coldColumn(base,'concepts'));
+          store.entities.park(this.coldColumn(base,'entities'));
+        }
+        if(citizen.knownEntityIds.length===base.knownLength)
+          columnStorage.get(citizen.knownEntityIds)?.park(this.coldColumn(base,'known'));
+      }
       return citizen.knowledge;
     }catch(error){
       throw new Error('knowledge_index_base_load_failed',{cause:error});
@@ -985,7 +1030,15 @@ class ArchivedKnowledge {
     const cached=cacheable?this.entityCache.get(id):null,indices=cached?[...cached.indices]:[];
     const knownCode=id===null?0:this.archive.columnStringCodes.get(id);
     const length=this.entities.length;
-    for(let i=cached?.length??0;i<length;i++)
+    const start=cached?.length??0;
+    if(start===length)return indices.map(i=>this.view(i));
+    if(!this.entities.other.size&&id!==undefined){
+      // The common case is a column of single IDs and nulls. Search its
+      // numeric codes natively instead of visiting every record in JS.
+      if(knownCode!==undefined)for(let i=this.entities.indexOfCode(knownCode,start);i!==-1;i=this.entities.indexOfCode(knownCode,i+1)){
+        if(this.active[i])indices.push(i);
+      }
+    }else for(let i=start;i<length;i++)
       if(this.entities.matches(i,id,knownCode)&&this.active[i])indices.push(i);
     if(cacheable)this.archive.retainEntityMatches(this,id,indices,length);
     return indices.map(i=>this.view(i));

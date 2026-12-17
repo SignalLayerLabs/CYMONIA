@@ -20,6 +20,15 @@ Resident columns grow in bounded increments and use a third byte for large
 dictionary positions. The Observer can reuse up to 16,384 code units of
 detached recent records per citizen. Record changes invalidate cached entries.
 
+On recovery, unchanged string columns of deceased citizens retain the last
+128 codes for ordinary Observer reads. A deeper read or edit restores the
+column from its verified SQLite base. A column with pending changes stays in
+memory. This is a runtime optimization and leaves the wire format unchanged.
+The compressed bin cache holds at most 2 MiB. The evidence cache holds at
+most 2,048 entries and 524,288 code units. The catch-up scheduler uses the
+resident archive size as well as the compressed checkpoint size when
+deciding whether to advance for a second interval before saving.
+
 ## Earlier checkpoint formats
 
 The October 8 runtime had a live scheduler but excessive simulation lag. Native

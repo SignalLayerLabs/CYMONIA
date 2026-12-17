@@ -56,26 +56,28 @@ export function recordSpatialObservation(citizen,entityId,position,at=0,kind='en
   citizen.spatialMemory.entities??={};
   const record=citizen.spatialMemory.entities,key=String(entityId),minute=Number(at)||0;
   let cache=spatialObservationCaches.get(record);
-  if(!cache){cache={size:Object.keys(record).length,minimum:null};spatialObservationCaches.set(record,cache);}
+  if(!cache){cache={size:Object.keys(record).length,evictions:null};spatialObservationCaches.set(record,cache);}
   const existing=Object.hasOwn(record,key);
   const numericKey=Number(key)>=0&&Number(key)<4294967295&&String(Math.trunc(Number(key)))===key;
+  if(minute!==cache.minute){
+    cache.minute=minute;
+    cache.evictions=null;
+  }
   if(!existing&&cache.size===MAX_SPATIAL_MEMORY&&!numericKey&&Number.isFinite(minute)){
-    if(!cache.minimum){
-      let value=Infinity,discard=null;
-      for(const id of Object.keys(record)){
-        const score=Number(record[id].worldMinute)||0;
-        if(score<=value){value=score;discard=id;}
-      }
-      cache.minimum={value,key:discard};
+    // All observations in this boundary have the same timestamp. Order
+    // older entries once and skip any that were observed again meanwhile.
+    // Stable sort and pop evict the last inserted key on equal timestamps.
+    if(!cache.evictions){
+      const older=Object.keys(record).filter(id=>(Number(record[id].worldMinute)||0)<minute);
+      cache.evictions=older.sort((a,b)=>(Number(record[b].worldMinute)||0)-(Number(record[a].worldMinute)||0));
     }
-    if(Number.isFinite(cache.minimum.value)){
-      // A new non-numeric key is last in insertion order. It loses a tie,
-      // exactly as the stable retention rule, without allocating then pruning
-      // thousands of identical-time observations in a dense physical scene.
-      if(minute<=cache.minimum.value)return undefined;
-      delete record[cache.minimum.key];cache.size--;
-      cache.minimum=null;
+    let discard;
+    while(cache.evictions.length){
+      const id=cache.evictions.pop();
+      if((Number(record[id]?.worldMinute)||0)<minute){discard=id;break;}
     }
+    if(discard===undefined)return undefined;
+    delete record[discard];cache.size--;
   }
   record[key]={
     position:{x:Number(position.x),y:Number(position.y)},
@@ -83,12 +85,11 @@ export function recordSpatialObservation(citizen,entityId,position,at=0,kind='en
     kind:String(kind||'entity').slice(0,32)
   };
   if(!existing)cache.size++;
-  if(cache.minimum&&(cache.minimum.key===key||minute<=cache.minimum.value))cache.minimum=null;
   if(cache.size>MAX_SPATIAL_MEMORY){
     // Imported oversized records and integer keys retain the full original
     // enumeration/tie semantics, then start using the bounded cache.
     pruneRecord(record,MAX_SPATIAL_MEMORY,x=>Number(x.worldMinute)||0);
-    cache.size=Object.keys(record).length;cache.minimum=null;
+    cache.size=Object.keys(record).length;cache.evictions=null;
   }
   return record[key];
 }

@@ -206,6 +206,19 @@ test('a late mature world uses spare physics pulses before starting another expe
   assert.ok(!instance.world.ledger.some(event=>event.type==='RUNTIME_LAG_REBASED'));
 });
 
+test('a small incremental checkpoint still allows a large resident archive to catch up',async t=>{
+  const {instance}=pulseRuntime(t);
+  t.mock.method(Date,'now',()=>300000);
+  instance.lastSnapshotChunkCount=8;
+  instance.knowledgeArchive={pages:{size:19755},attach(){}};
+  instance.yieldRuntime=async()=>{};
+  const cadence=instance.checkpointIntervalWorldMinutes();
+  for(let i=0;i<20&&!instance.pendingCheckpoint;i++)await instance.tick(30,360,{maxSegments:30,deferCheckpoint:true});
+  assert.ok(instance.pendingCheckpoint);
+  assert.ok(instance.world.clock.worldMinute>=2*cadence);
+  assert.ok(instance.world.clock.worldMinute<=2*cadence+30);
+});
+
 test('local-only autonomy saves a scheduled checkpoint without invoking the external strategist',async t=>{
   const {instance,saved}=pulseRuntime(t);
   instance.env.AUTONOMOUS_WORKERS_AI='false';
