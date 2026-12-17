@@ -7,7 +7,7 @@ const fail=()=>{throw new Error('knowledge_index_dictionary_invalid');};
 
 // Only immutable strings are shared. Ordered personal index vectors retain
 // membership; private evidence continues to live in the unchanged archive.
-export function checkpointIndexDictionary(world){
+export function checkpointIndexDictionary(world,incremental=false){
   const strings=[],positions=new Map(),knownArrays=new WeakSet();let units=0;
   const add=value=>{
     if(typeof value!=='string'||positions.has(value)||value.length>4096||
@@ -16,6 +16,7 @@ export function checkpointIndexDictionary(world){
   };
   for(const citizen of world.citizens||[]){
     const store=knowledgeStorage(citizen.knowledge);if(!store)continue;
+    if(incremental&&store.base)continue;
     const known=Array.isArray(citizen.knownEntityIds)?citizen.knownEntityIds:null;
     if(known)knownArrays.add(known);
     // Still register which arrays to encode, but do not walk millions of

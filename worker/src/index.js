@@ -518,8 +518,10 @@ export class SovereignWorld {
         const archive=this.createKnowledgeArchive(pool,true);
         let recoveredPublic=null;
         const world=await decodeWorldSnapshot(encoded,{onPublicSnapshot:value=>{recoveredPublic=value;},onArrayItem:(key,item)=>{
-          if(key==='citizens'){trimmedMemories+=trimCitizenMemories(item);archive.attach(item);pool.hydrateCitizen(item);
-            return this.yieldRuntime().then(()=>item);}
+          if(key==='citizens'){
+            trimmedMemories+=trimCitizenMemories(item);
+            return this.restoreCitizen(archive,pool,item);
+          }
           return item;
         }});
         assertMonotonicSnapshot(world,{worldId:guard?.world_id||null});
@@ -576,6 +578,12 @@ export class SovereignWorld {
     }
     if(seen!==count)throw new Error('sovereign_snapshot_chunk_count_mismatch');
   }
+  async restoreCitizen(archive,pool,item){
+    await archive.attachCheckpoint(item);
+    pool.hydrateCitizen(item);
+    await this.yieldRuntime();
+    return item;
+  }
   async loadCommittedWorldFromStorage(){
     const meta=this.sqlRows('SELECT generation,chunk_count,world_minute,ledger_head FROM world_state_manifest WHERE id=1 LIMIT 1')[0]||null;
     if(!meta)throw new Error('sovereign_committed_manifest_unavailable');
@@ -591,8 +599,10 @@ export class SovereignWorld {
     const archive=this.createKnowledgeArchive(pool,true);
     let recoveredPublic=null;
     const restored=await decodeWorldSnapshot(this.storedSnapshotParts(generation,count),{onPublicSnapshot:value=>{recoveredPublic=value;},onArrayItem:(key,item)=>{
-      if(key==='citizens'){trimmedMemories+=trimCitizenMemories(item);archive.attach(item);pool.hydrateCitizen(item);
-        return this.yieldRuntime().then(()=>item);}
+      if(key==='citizens'){
+        trimmedMemories+=trimCitizenMemories(item);
+        return this.restoreCitizen(archive,pool,item);
+      }
       return item;
     }});
     assertMonotonicSnapshot(restored,{
@@ -783,19 +793,19 @@ export class SovereignWorld {
     snapshotClock,
     publicSnapshot,
   }){
-    const releaseResidentCaches=this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT;
+    const releaseResidentCaches=this.hasLargeResidentWorld();
     const partsPerTransaction=this.snapshotPartsPerTransaction();
     const epoch=this.knowledgeBackingEpoch();
     let verifiedBacking=Boolean(this.knowledgeArchive&&epoch!==undefined&&this.verifiedBackingEpoch===epoch);
     // Reserve enough headroom before staging: the exact chunk count is known
     // only after streaming, and an incomplete inactive slot still costs rows.
-    const stagedBins=this.knowledgeArchive?.stagedBinCount()||0;
+    let stagedBins=this.knowledgeArchive?.stagedBinCount()||0;
     if(!reserveWriteBudget(currentBudget,MAX_STAGED_SNAPSHOT_PARTS+
       Math.ceil(MAX_STAGED_SNAPSHOT_PARTS/partsPerTransaction)+15+stagedBins*3).allowed){
       return {persisted:false,reason:'write_budget_exhausted'};
     }
     const generation=nextSnapshotSlot(this.lastPersistedGeneration);
-    await this.knowledgeArchive?.stageBins((data,id)=>{
+    const stageBin=(data,id)=>{
       // Each staged bin and its budget charge commit together. An interrupted
       // snapshot never erases the charge or replaces the active manifest.
       this.ctx.storage.transactionSync(()=>{
@@ -807,9 +817,18 @@ export class SovereignWorld {
         this.sql.exec('UPDATE persistence_budget SET day=?,rows_written=?,updated_at=? WHERE id=1',chargeDay,admission.budget.rowsWritten,Date.now());
       });
       return id;
-    },()=>this.yieldRuntime());
-    if(verifiedBacking&&this.knowledgeBackingEpoch()!==epoch+stagedBins)verifiedBacking=false;
+    };
+    await this.knowledgeArchive?.stageBins(stageBin,()=>this.yieldRuntime());
     this.knowledgeArchive?.releaseReadCaches({dropLookupIndexes:releaseResidentCaches});
+    let snapshotWorld=this.world;
+    if(this.knowledgeArchive){
+      // Reuse immutable private columns across both slots. Only their content
+      // hashes, subsequent edits and current page directories enter the seal.
+      const {snapshot,written}=await this.knowledgeArchive.stageIndexes(this.world.citizens,stageBin,()=>this.yieldRuntime());
+      snapshotWorld={...this.world,citizens:snapshot};
+      stagedBins+=written;
+    }
+    if(verifiedBacking&&this.knowledgeBackingEpoch()!==epoch+stagedBins)verifiedBacking=false;
     const slotBase=generation==='slot-b'?1_000_000:0;
     let chunkCount=0,stagedPartBatches=0;
     const stagedParts=[];
@@ -832,7 +851,7 @@ export class SovereignWorld {
     };
     const encodingStartedAt=Date.now();
     console.log('CYMONIA_CHECKPOINT_BEGIN',JSON.stringify({worldMinute,streamingDigest:typeof crypto.DigestStream==='function'}));
-    const {stateSha256}=await encodeWorldSnapshotParts(this.world,{
+    const {stateSha256}=await encodeWorldSnapshotParts(snapshotWorld,{
       sealDue:due,
       clock:snapshotClock,
       ledgerHead,
@@ -840,7 +859,7 @@ export class SovereignWorld {
       // Input yields keep the encoder responsive. The output batches and
       // manifest publication already synchronize the actual SQLite writes.
       onProgress:()=>this.yieldRuntime({syncStorage:false}),
-      packedKnowledge:'shared-indices-v1',
+      packedKnowledge:'incremental-indices-v1',
       binaryParts:true,
       binaryPartPoolSize:releaseResidentCaches?partsPerTransaction:0,
       publicSnapshot,
@@ -1031,7 +1050,7 @@ export class SovereignWorld {
     const worldId=this.world.worldId;
     const snapshotClock={...this.world.clock};
     let publicSnapshot=this.durablePublicSnapshot;
-    if(this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT){
+    if(this.hasLargeResidentWorld()){
       // Projection reads bounded public details from the archive while the
       // canonical graph is still resident. Discard disposable simulation
       // caches before this phase, then clear the projection caches in staging.
@@ -1101,10 +1120,15 @@ export class SovereignWorld {
 
     return canonical;
   }
+  hasLargeResidentWorld(){
+    // Incremental checkpoints can be small while the active archive is large.
+    return this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT||
+      this.knowledgeArchive?.pages.size>=8192;
+  }
   snapshotPartsPerTransaction(){
     // Both scheduled saves and recovery seals stage the same resident graph.
     // Cap the compressed SQLite batch whenever the mature world is resident.
-    return this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT
+    return this.hasLargeResidentWorld()
       ?LARGE_SNAPSHOT_PARTS_PER_TRANSACTION:SNAPSHOT_PARTS_PER_TRANSACTION;
   }
   checkpointIntervalWorldMinutes(){

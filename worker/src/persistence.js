@@ -88,7 +88,8 @@ function* worldJsonRecords(value,ancestors=new Set(),key='',packedKnowledge=fals
   const archive=knowledgeStorage(value);
   if(archive&&packedKnowledge){
     const saved=archive.checkpointValue(indexDictionary?.archiveDirectory);
-    yield* worldJsonRecords(indexDictionary?encodeKnowledgeIndex(saved,indexDictionary):saved,ancestors,key,false);return;
+    const encodeRefs=indexDictionary&&saved.format==='knowledge-packed-v2';
+    yield* worldJsonRecords(encodeRefs?encodeKnowledgeIndex(saved,indexDictionary):saved,ancestors,key,false);return;
   }
   if(indexDictionary&&value&&typeof value==='object'&&indexDictionary.knownArrays.has(value)){
     yield* worldJsonRecords(encodeKnownIndex(value,indexDictionary),ancestors,key,false);return;
@@ -204,8 +205,9 @@ export async function encodeWorldSnapshotParts(world,{
     if(world.runtime.neuronBudget)snapshot.runtime.neuronBudget={...world.runtime.neuronBudget};
   }
 
-  const indexDictionary=packedKnowledge==='shared-indices-v1'?checkpointIndexDictionary(world):null;
-  if(indexDictionary)indexDictionary.archiveDirectory={pages:new Set(),bins:new Set()};
+  const incremental=packedKnowledge==='incremental-indices-v1';
+  const indexDictionary=incremental||packedKnowledge==='shared-indices-v1'?checkpointIndexDictionary(world,incremental):null;
+  if(indexDictionary)indexDictionary.archiveDirectory={pages:new Set(),bins:new Set(),incremental};
   if(indexDictionary&&Object.hasOwn(snapshot,'checkpointIndexStrings'))throw new Error('knowledge_index_dictionary_collision');
   if(publicSnapshot&&Object.hasOwn(snapshot,'checkpointPublicSnapshot'))throw new Error('knowledge_public_checkpoint_collision');
   const wireSnapshot={...(indexDictionary?{checkpointIndexStrings:checkpointIndexHeader(indexDictionary)}:{}),

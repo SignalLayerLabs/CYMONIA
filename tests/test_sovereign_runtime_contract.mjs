@@ -28,7 +28,10 @@ test('canonical world persists in Durable Object SQLite with SHA-256 checkpoint 
   assert.match(worker,/storage\.sql/);
   assert.match(worker,/CREATE TABLE IF NOT EXISTS world_state/);
   assert.match(worker,/CREATE TABLE IF NOT EXISTS world_seals/);
-  assert.match(worker,/encodeWorldSnapshotParts\(this\.world/);
+  assert.match(worker,/let snapshotWorld=this\.world;/);
+  assert.match(worker,/stageIndexes\(this\.world\.citizens,/);
+  assert.match(worker,/snapshotWorld=\{\.\.\.this\.world,citizens:snapshot\};/);
+  assert.match(worker,/encodeWorldSnapshotParts\(snapshotWorld,/);
   assert.match(persistence,/SHA-256/);
   assert.match(worker,/state_sha256/);
   assert.match(worker,/world_state_chunks/);
