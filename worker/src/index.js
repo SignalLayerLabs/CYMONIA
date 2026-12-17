@@ -51,6 +51,7 @@ import {KnowledgeArchive} from './knowledge-archive.js';
 import {knowledgeStorage,activeKnowledgeCount} from '../../world/knowledge-storage.js';
 
 const MODEL='@cf/zai-org/glm-4.7-flash';
+const EVIDENCE_CACHE_LIMITS={maxCodeUnits:524288,maxEntries:2048};
 const ALARM_MS=15_000;
 const ALARM_PULSE_MS=2_500;
 const SCHEDULER_HEARTBEAT_MS=10_000;
@@ -518,7 +519,7 @@ export class SovereignWorld {
           }
           assertMonotonicSnapshot(world,{highWaterMark,worldId:guard?.world_id||null});
           if(Number(meta.world_minute)!==world.clock.worldMinute||meta.ledger_head!==world.ledgerHead)throw new Error('sovereign_snapshot_metadata_mismatch');
-          const pool=createEvidencePool();
+          const pool=createEvidencePool(EVIDENCE_CACHE_LIMITS);
           const archive=this.createKnowledgeArchive(pool,true);
           let trimmedMemories=0;
           for(const citizen of world.citizens){trimmedMemories+=trimCitizenMemories(citizen);archive.attach(citizen);pool.hydrateCitizen(citizen);await this.yieldRuntime();}
@@ -530,7 +531,7 @@ export class SovereignWorld {
         const encoded=this.storedSnapshotParts(meta.generation,count);
         console.log('CYMONIA_SNAPSHOT_LOAD',JSON.stringify({generation:meta.generation,chunkCount:count,streamed:true}));
         let trimmedMemories=0;
-        const pool=createEvidencePool();
+        const pool=createEvidencePool(EVIDENCE_CACHE_LIMITS);
         const archive=this.createKnowledgeArchive(pool,true);
         let recoveredPublic=null;
         const world=await decodeWorldSnapshot(encoded,{onPublicSnapshot:value=>{recoveredPublic=value;},onArrayItem:(key,item)=>{
@@ -611,7 +612,7 @@ export class SovereignWorld {
     }
     const count=Number(meta.chunk_count);
     let trimmedMemories=0;
-    const pool=createEvidencePool();
+    const pool=createEvidencePool(EVIDENCE_CACHE_LIMITS);
     const archive=this.createKnowledgeArchive(pool,true);
     let recoveredPublic=null;
     const restored=await decodeWorldSnapshot(this.storedSnapshotParts(generation,count),{onPublicSnapshot:value=>{recoveredPublic=value;},onArrayItem:(key,item)=>{
@@ -650,7 +651,7 @@ export class SovereignWorld {
     return restored;
   }
   registerCitizenEvidence(){
-    this.evidencePool??=createEvidencePool();
+    this.evidencePool??=createEvidencePool(EVIDENCE_CACHE_LIMITS);
     if(this.ctx&&this.sql?.exec)this.knowledgeArchive??=this.createKnowledgeArchive(this.evidencePool);
     for(const citizen of this.world?.citizens||[]){this.evidencePool.hydrateCitizen(citizen);this.knowledgeArchive?.attach(citizen);}
   }
@@ -1139,7 +1140,7 @@ export class SovereignWorld {
   hasLargeResidentWorld(){
     // Incremental checkpoints can be small while the active archive is large.
     return this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT||
-      this.knowledgeArchive?.pages.size>=8192;
+      this.knowledgeArchive?.pages?.size>=8192;
   }
   snapshotPartsPerTransaction(){
     // Both scheduled saves and recovery seals stage the same resident graph.
@@ -1229,7 +1230,7 @@ export class SovereignWorld {
       // Repeated full snapshots can take longer than the small batch of
       // physics they publish. A late mature world can use another bounded
       // interval to catch up before paying for the next full snapshot.
-      const catchingUp=deferCheckpoint&&this.lastSnapshotChunkCount>=RESIDENT_CACHE_RELEASE_PART_COUNT&&
+      const catchingUp=deferCheckpoint&&this.hasLargeResidentWorld()&&
         progress.lagWorldMinutes>ALARM_MAX_ADVANCE_WORLD_MINUTES&&minutesSinceCheckpoint<2*checkpointInterval;
       const checkpointDue=minutesSinceCheckpoint>=checkpointInterval&&!catchingUp;
 

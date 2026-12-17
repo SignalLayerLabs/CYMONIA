@@ -38,6 +38,34 @@ test('immutable index bases survive slot changes, edits, new records and cold re
   await assert.rejects(wake(storage),/sovereign_world_snapshot_unavailable_below_clock_guard/);
 });
 
+test('inactive archived columns stay off heap during normal projections and remain editable after recovery',async t=>{
+  const {storage,instance}=await fixture(t,{count:4300,citizens:2});
+  const original=instance.world.citizens[0];
+  original.alive=false;
+  const concept=original.knowledge[1].concept,id=original.knownEntityIds[1];
+  await instance.persist({forceSeal:true});
+  const second=(await wake(storage)).instance;
+  const citizen=second.world.citizens[0],store=knowledgeStorage(citizen.knowledge);
+  assert.equal(store.concepts.codes,null);
+  assert.equal(store.entities.codes,null);
+  assert.deepEqual(citizen.knownEntityIds.slice(-64),original.knownEntityIds.slice(-64));
+  assert.equal(store.recentSnapshots(28).length,28);
+  await second.persist({forceSeal:true});
+  assert.equal(store.concepts.codes,null);
+  assert.equal(store.entities.codes,null);
+  assert.equal(citizen.knowledge[1].concept,concept);
+  assert.equal(store.forEntity(id)[0].concept,concept);
+  assert.equal(citizen.knownEntityIds.includes(id),true);
+  citizen.knownEntityIds[1]='replacement';
+  citizen.knowledge[1].concept='new-concept';
+  citizen.alive=true;
+  await second.persist({forceSeal:true});
+  const restored=(await wake(storage)).instance.world.citizens[0];
+  assert.equal(restored.knowledge[1].concept,'new-concept');
+  assert.equal(restored.knownEntityIds[1],'replacement');
+  assert.equal(restored.knowledge[1].provenance[0].eventId,'private:0:1');
+});
+
 test('wide dictionary codes retain colliding low words across the first post-recovery write',()=>{
   const archive=new KnowledgeArchive(null);
   const ids=Array.from({length:66000},(_,i)=>'id-'+i);

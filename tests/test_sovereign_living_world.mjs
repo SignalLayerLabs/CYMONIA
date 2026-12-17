@@ -60,7 +60,7 @@ test('dense same-time observations discard overflow without repeatedly enumerati
   const citizen={spatialMemory:{entities:new Proxy(entities,{ownKeys(target){enumerations++;return Reflect.ownKeys(target);}})}};
   for(let i=0;i<5000;i++)recordSpatialObservation(citizen,`new:${i}`,{x:i,y:0},2,'object');
   assert.deepEqual(Object.keys(entities),Array.from({length:64},(_,i)=>`new:${i}`));
-  assert.ok(enumerations<100,`repeated spatial cache scans: ${enumerations}`);
+  assert.ok(enumerations<8,`repeated spatial cache scans: ${enumerations}`);
   recordSpatialObservation(citizen,'new:0',{x:9,y:9},10,'object');
   recordSpatialObservation(citizen,'future',{x:1,y:1},5,'object');
   assert.equal(entities['new:63'],undefined);
