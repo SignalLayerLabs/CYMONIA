@@ -141,6 +141,40 @@ test('empty assistant completions never create a fallback AI strategy',async t=>
   assert.equal(world.ledger.at(-1).type,'COGNITION_DEFERRED');
 });
 
+test('an incomplete first read gives only its author feedback through recovery and permits a corrected turn',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const requests=[],pending=[];
+  const env={PROGRAMMABLE_AGE:'true',AI:{run:async(model,{messages})=>{
+    requests.push(JSON.parse(messages[1].content));
+    return {response:{action:'read',path:sourcePath,...(requests.length===2?{goal:'Trace rainfall'}:{})}};
+  }}};
+  const start=async()=>{
+    const {instance}=await wake(storage,env);
+    instance.ctx.waitUntil=work=>pending.push(work);
+    instance.programmableHost=async()=>host;
+    return instance;
+  };
+  const first=await start();
+  await first.processDevelopment();
+  await Promise.all(pending);
+  assert.equal(await first.processDevelopment(),false);
+  assert.equal(first.world.programmableAge,undefined);
+  assert.equal(publicWorld(first.world).programmableAge,undefined);
+  await first.persist({forceSeal:true});
+  const next=await start();
+  const [actor,other]=next.world.citizens;
+  assert.equal(host.context(next.world,other).lastAttempt,undefined);
+  next.world.clock.worldMinute+=200;
+  await next.processDevelopment();
+  await Promise.all(pending);
+  assert.equal(requests[1].actor.id,actor.id);
+  assert.equal(requests[1].lastAttempt.path,sourcePath);
+  assert.match(requests[1].lastAttempt.feedback,/goal/);
+  assert.equal(await next.processDevelopment(),true);
+  assert.equal(host.context(next.world,actor).lastAttempt,undefined);
+  assert.equal(next.world.programmableAge.journal.at(-1).type,'SOFTWARE_SOURCE_READ');
+});
+
 test('waiting for a voluntary development decision does not block canonical persistence',async t=>{
   const storage=sqliteStorage();t.after(()=>storage.db.close());
   let respond;
