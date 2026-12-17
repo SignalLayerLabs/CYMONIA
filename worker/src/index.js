@@ -93,6 +93,18 @@ const VERIFIED_BACKING_KEY='knowledge-backing-proof-v1';
 function json(data,status=200,headers={}){
   return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 }
+function modelDecision(answer){
+  const result=answer?.result??answer;
+  const payload=result?.response??result;
+  // GLM exposes the chat completion schema. Only assistant content can
+  // be a decision. A refusal or empty choice must never become a strategy.
+  if(Array.isArray(payload?.choices)){
+    const message=payload.choices[0]?.message;
+    if(message?.role!=='assistant'||message.refusal||!message.content)throw new Error('ai_decision_missing');
+    return parseJsonText(message.content);
+  }
+  return parseJsonText(payload);
+}
 function parseJsonText(value){
   if(value&&typeof value==='object'&&!Array.isArray(value))return value;
   const raw=String(value||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
@@ -151,12 +163,16 @@ function committedCausalReader(world){
     })),
   });
 }
+function jsonOptions(model){
+  return model===MODEL?{response_format:{type:'json_object'},chat_template_kwargs:{enable_thinking:false}}:{};
+}
 async function askAI(env,context){
   if(!env.AI?.run)throw new Error('ai_unavailable');
-  const out=await env.AI.run(env.BRAIN_MODEL||MODEL,{messages:[{role:'system',content:AI_SYSTEM_PROMPT},{role:'user',content:JSON.stringify(context)}],max_completion_tokens:completionTokensFor(context),temperature:.45});
-  const text=out?.response??out?.result?.response??out?.result??out;
-  const usage=out?.usage??out?.result?.usage??out?.result?.response?.usage??null;
-  return {strategy:sanitizeAIStrategy(parseJsonText(text)),usage};
+  const model=env.BRAIN_MODEL||MODEL;
+  const out=await env.AI.run(model,{messages:[{role:'system',content:AI_SYSTEM_PROMPT},{role:'user',content:JSON.stringify(context)}],
+    max_completion_tokens:completionTokensFor(context),temperature:.45,...jsonOptions(model)});
+  const usage=out?.usage??out?.result?.usage??out?.result?.response?.usage??out?.response?.usage??null;
+  return {strategy:sanitizeAIStrategy(modelDecision(out)),usage};
 }
 const DEVELOPMENT_PROMPT=`You are a citizen of CYMONIA. Decide for yourself whether to use programming. If you have no reason to work, return {"action":"pass"}. Otherwise choose an original goal from your interests and observations. Explore the real JavaScript source under /source/world and the documentation under /source/docs. Begin with a relevant source read and your goal. The writable, shared project tree is /workspace. Return one JSON action per turn with an optional goal.
 Read with {"action":"read","path":"/source/docs/architecture/programmable-age.md","start":1}. Write native ECMAScript with {"action":"edit","revision":0,"edits":[{"path":"/workspace/my-module.js","source":"module source"}]} (null deletes a file). Use {"action":"test","scope":"world","revision":0,"path":"/workspace/my-module.js","reads":[{"path":[]}]} to try it. To activate it, change the action to "install". Use the current workspace revision.
@@ -1369,15 +1385,20 @@ export class SovereignWorld {
         const {answer,error}=inFlight.outcome;
         if(error)throw error;
         if(inFlight.day===budget.day)reconcilePrepaidNeurons(budget,inFlight.prepaid,
-          answer?.usage??answer?.result?.usage??null,inFlight.model,inFlight.rates);
-        const decision=parseJsonText(answer?.response??answer?.result?.response??answer?.result??answer);
+          answer,inFlight.model,inFlight.rates);
+        const decision=modelDecision(answer);
         if(typeof decision?.action!=='string')throw new Error('development_invalid_json');
         const citizen=world.citizens.find(c=>c.id===inFlight.citizenId&&c.alive);
-        if(!citizen)return false;
+        if(!citizen){runtime.developmentStatus='actor_unavailable';return false;}
         if(decision.action==='pass')runtime.developmentCursor=6*(Math.floor(inFlight.cursor/6)+1);
-        return await (await this.programmableHost()).turn(world,citizen,decision);
+        const changed=await (await this.programmableHost()).turn(world,citizen,decision);
+        runtime.developmentStatus=decision.action==='pass'?'passed':changed?'recorded':'no_change';
+        runtime.lastDevelopmentFailureRealMs=0;
+        return changed;
       }catch(error){
-        budget.lastFailureRealMs=Date.now();
+        runtime.lastDevelopmentFailureRealMs=Date.now();
+        runtime.developmentStatus=error?.message==='development_ai_timeout'?'timeout':
+          inFlight.outcome.error?'provider_error':'decision_error';
         console.error('CYMONIA_DEVELOPMENT_DEFERRED',String(error?.message||error).slice(0,200));
         return false;
       }
@@ -1388,9 +1409,12 @@ export class SovereignWorld {
     const cursor=runtime.developmentCursor||0;
     const citizen=citizens[Math.floor(cursor/6)%citizens.length];
     const model=this.env.BRAIN_MODEL||MODEL,config=resolveNeuronConfig(this.env,model);
-    if(neuronCapacity(budget,'normal',config.limits)<=0||Date.now()-Number(budget.lastFailureRealMs||0)<AI_RETRY_COOLDOWN_MS)return false;
+    // Both queues share the daily allowance. A failed human-direction retry
+    // can precede every development turn, so only back off the failing queue.
+    if(neuronCapacity(budget,'normal',config.limits)<=0||Date.now()-Number(runtime.lastDevelopmentFailureRealMs||0)<AI_RETRY_COOLDOWN_MS)return false;
     const host=await this.programmableHost().catch(error=>{
       runtime.lastDevelopmentWorldMinute=at;
+      runtime.developmentStatus='host_unavailable';
       console.error('CYMONIA_PROGRAMMABLE_HOST_UNAVAILABLE',String(error?.message||error).slice(0,200));
       return null;
     });
@@ -1400,6 +1424,7 @@ export class SovereignWorld {
     const reserve=reserveNeurons(budget,estimateReservation(model,JSON.stringify(messages),DEVELOPMENT_COMPLETION_TOKENS,config.rates),'normal',config.limits);
     if(!reserve.ok)return false;
     runtime.lastDevelopmentWorldMinute=at;
+    runtime.developmentStatus='requested';
     runtime.developmentCursor=cursor+1;
     // Account for an accepted call before releasing the writer to checkpoint.
     // A cold eviction may lose the response, but cannot leave a durable hold.
@@ -1407,7 +1432,7 @@ export class SovereignWorld {
     const task={citizenId:citizen.id,cursor,day:budget.day,model,rates:config.rates,prepaid,outcome:null};
     this.developmentInference=task;
     const parameters={messages,max_completion_tokens:DEVELOPMENT_COMPLETION_TOKENS,temperature:.55,
-      ...(model===MODEL?{response_format:{type:'json_object'},chat_template_kwargs:{enable_thinking:false}}:{})};
+      ...jsonOptions(model)};
     const pending=withTimeout(Promise.resolve().then(()=>this.env.AI.run(model,parameters)),
       DEVELOPMENT_TIMEOUT_MS,'development_ai_timeout').then(answer=>{task.outcome={answer};},error=>{task.outcome={error};});
     this.ctx?.waitUntil?.(pending);
@@ -1450,11 +1475,13 @@ export class SovereignWorld {
         if(!admission.reservation.reconciled)accounting=reconcileNeurons(budget,admission.reservation,null,model,config.rates);
         budget.lastFailureRealMs=Date.now();
         appendEvent(this.world,'COGNITION_DEFERRED',c.id,{reason:item.reason,error:String(error?.message||error).slice(0,160),chargedNeurons:accounting?.charged??null},[],this.world.clock.worldMinute);
-        queueCognition(this.world,c,item.reason,Math.max(.2,item.basePriority-.02),this.world.clock.worldMinute,item.eventIds?.at(-1),{retryAfterWorldMinute:this.world.clock.worldMinute+60});
+        const failures=Math.min(7,(item.failures||0)+1);
+        queueCognition(this.world,c,item.reason,Math.max(.2,item.basePriority-.02),this.world.clock.worldMinute,item.eventIds?.at(-1),
+          {failures,retryAfterWorldMinute:this.world.clock.worldMinute+60*2**(failures-1)});
       }
       used++;
     }
-    for(const {item,c} of rejected)queueCognition(this.world,c,item.reason,item.basePriority,this.world.clock.worldMinute,item.eventIds?.at(-1));
+    for(const {item,c} of rejected)queueCognition(this.world,c,item.reason,item.basePriority,this.world.clock.worldMinute,item.eventIds?.at(-1),{failures:item.failures||0});
     if(used===0&&exhaustedReason&&budget.lastExhaustedDay!==budget.day){
       budget.lastExhaustedDay=budget.day;
       appendEvent(this.world,'COGNITION_DEFERRED','world',{reason:'neuron_budget_exhausted',admissionReason:exhaustedReason,usedNeurons:budget.usedNeurons,reservedNeurons:budget.reservedNeurons},[],this.world.clock.worldMinute);
@@ -1555,6 +1582,11 @@ export class SovereignWorld {
         version:2,
         model,
         ai:Boolean(this.env.AI?.run),
+        development:{
+          enabled:this.env?.PROGRAMMABLE_AGE==='true',
+          requested_at_minute:runtime.lastDevelopmentWorldMinute??null,
+          status:runtime.developmentStatus==='requested'&&!this.developmentInference?'interrupted':runtime.developmentStatus??null,
+        },
         ai_budget:{
           day:budget.day,
           used_neurons:budget.usedNeurons,

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createSovereignGenesis,advanceWorldTo,publicWorld,verifyLedger,compactLedger} from '../world/index.js';
 import {advanceEnvironment} from '../world/environment.js';
+import {queueCognition} from '../world/cognition-queue.js';
 import {createProgrammableHost} from '../worker/src/programmable-runtime.js';
 import {executeGuest} from '../worker/src/guest-javascript.js';
 import {advanceWorldWithGuest} from '../worker/src/index.js';
@@ -38,6 +39,106 @@ test('whole-world edits can remove and append compact membership without changin
   applyWorldEdits(world,edits);
   assert.ok(citizen.knownEntityIds.includes('new'));
   assert.ok(!citizen.knownEntityIds.includes('known:12'));
+});
+
+test('a failed human direction cannot starve independent development turns at every checkpoint',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const pending=[],calls=[];
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',AUTONOMOUS_WORKERS_AI:'false',
+    AI:{run:async(model,input)=>{
+      calls.push(input);
+      if(calls.length===1)throw new Error('strategy unavailable');
+      return {response:{action:'pass'},usage:{prompt_tokens:110,completion_tokens:10}};
+    }}});
+  instance.ctx.waitUntil=work=>pending.push(work);
+  instance.programmableHost=async()=>host;
+  const world=instance.world;
+  queueCognition(world,world.citizens[0],'human_direction',1,world.clock.worldMinute);
+  instance.pendingCheckpoint=true;
+  await instance.tick(30,360,{deferCheckpoint:true});
+  assert.ok(world.runtime.neuronBudget.lastFailureRealMs);
+  assert.equal(calls.length,2);
+  assert.equal(world.runtime.neuronBudget.calls,2);
+  assert.equal(world.runtime.neuronBudget.reservedNeurons,0);
+  await Promise.all(pending);
+  assert.equal(await instance.processDevelopment(),false);
+  assert.equal(world.runtime.developmentCursor,6);
+  assert.equal(world.runtime.developmentStatus,'passed');
+  assert.equal(world.programmableAge,undefined);
+  assert.equal(world.runtime.neuronBudget.promptTokens,110);
+  assert.ok(world.runtime.neuronBudget.lastFailureRealMs);
+});
+
+test('a provider error backs off development independently and charges only the shared allowance',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',AI:{run:async()=>{throw new Error('inference failed');}}});
+  const pending=[];
+  instance.ctx.waitUntil=work=>pending.push(work);
+  instance.programmableHost=async()=>host;
+  const {runtime}=instance.world;
+  await instance.processDevelopment();
+  await Promise.all(pending);
+  await instance.processDevelopment();
+  assert.equal(runtime.developmentStatus,'provider_error');
+  assert.ok(runtime.lastDevelopmentFailureRealMs);
+  assert.equal(runtime.neuronBudget.lastFailureRealMs,0);
+  instance.world.clock.worldMinute+=200;
+  await instance.processDevelopment();
+  assert.equal(runtime.neuronBudget.calls,1);
+  runtime.lastDevelopmentFailureRealMs=0;
+  runtime.neuronBudget.usedNeurons=8000;
+  await instance.processDevelopment();
+  assert.equal(runtime.neuronBudget.calls,1);
+});
+
+test('repeated strategy failures back off per citizen and a new direction supersedes the retry',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage,{AI:{run:async()=>{throw new Error('strategy unavailable');}}});
+  const world=instance.world,actor=world.citizens[0];
+  const direction=()=>world.cognitionQueue.find(item=>item.reason==='human_direction');
+  queueCognition(world,actor,'human_direction',1,0,'first');
+  for(const [minute,delay] of [[0,60],[60,120],[180,240]]){
+    world.clock.worldMinute=minute;
+    world.runtime.neuronBudget.lastFailureRealMs=0;
+    await instance.processCognition(1,{reason:'human_direction'});
+    assert.equal(direction().retryAfterWorldMinute,minute+delay);
+  }
+  queueCognition(world,actor,'human_direction',1,181,'second');
+  assert.equal(direction().retryAfterWorldMinute,null);
+  assert.equal(direction().failures,undefined);
+});
+
+test('GLM chat completion envelopes supply actual decisions to both independent queues',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const answers=[{intent:'explore',focus:null},{action:'read',path:sourcePath,goal:'Study the air'}];
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',AI:{run:async()=>{
+    const completion={choices:[{index:0,message:{role:'assistant',content:JSON.stringify(answers.shift())}}],
+      usage:{prompt_tokens:120,completion_tokens:30}};
+    return answers.length?completion:{result:completion};
+  }}});
+  const pending=[];
+  instance.ctx.waitUntil=work=>pending.push(work);
+  instance.programmableHost=async()=>host;
+  const world=instance.world,actor=world.citizens[0];
+  queueCognition(world,actor,'human_direction',1,0,'request');
+  await instance.processCognition(1,{reason:'human_direction'});
+  assert.equal(actor.activeGoal?.intent,'explore');
+  await instance.processDevelopment();
+  await Promise.all(pending);
+  assert.equal(await instance.processDevelopment(),true);
+  assert.equal(world.programmableAge.journal.at(-1).type,'SOFTWARE_SOURCE_READ');
+  assert.equal(world.runtime.neuronBudget.promptTokens,240);
+  assert.equal(world.runtime.developmentStatus,'recorded');
+});
+
+test('empty assistant completions never create a fallback AI strategy',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage,{AI:{run:async()=>({choices:[{message:{role:'assistant',content:null}}]})}});
+  const world=instance.world,actor=world.citizens[0],before=actor.activeGoal;
+  queueCognition(world,actor,'human_direction',1,0,'request');
+  await instance.processCognition(1,{reason:'human_direction'});
+  assert.equal(actor.activeGoal,before);
+  assert.equal(world.ledger.at(-1).type,'COGNITION_DEFERRED');
 });
 
 test('waiting for a voluntary development decision does not block canonical persistence',async t=>{
