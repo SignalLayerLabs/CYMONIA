@@ -26,6 +26,8 @@ Existing climate installations use `step({environment, realm, frame, resources})
 
 A voluntary development turn presents observations, available source, shared projects, and previous execution results. An inhabitant may pass. Model requests run while the simulation and its checkpoints continue. The neuron governor charges an estimate when a request starts and reconciles the reported usage when its response is consumed. The configuration switch is `PROGRAMMABLE_AGE`.
 
+Both strategy and development requests draw from one daily allowance. Their retry timers are independent. Repeated strategy failures delay the affected queue item for progressively longer intervals, starting at 60 world minutes and doubling up to 3,840. A fresh human direction supersedes the pending retry. The health endpoint reports the latest development request minute and its processing status without exposing prompts or private decisions. A pass creates no project.
+
 The Observer displays projects, commits, program source, errors, installs, and executed effects from confirmed checkpoints. Source is retrieved by hash from the committed snapshot. Infrastructure errors remain in host logs. Guest compilation and runtime errors are part of the civilization's development history.
 
 ## Verification

@@ -57,6 +57,7 @@ function normalizeEntry(entry,at=0){
     firstQueuedWorldMinute:first,
     lastQueuedWorldMinute:last,
     eventIds:normalizeEventIds(entry?.eventIds),
+    ...(entry?.failures>0?{failures:Math.min(7,Math.floor(entry.failures))}:{}),
     retryAfterWorldMinute:Number.isFinite(Number(entry?.retryAfterWorldMinute))?Number(entry.retryAfterWorldMinute):null,
     queued:true,
   };
@@ -76,6 +77,7 @@ function normalizeQueue(world,at=0){
     prior.firstQueuedWorldMinute=Math.min(prior.firstQueuedWorldMinute,entry.firstQueuedWorldMinute);
     prior.lastQueuedWorldMinute=Math.max(prior.lastQueuedWorldMinute,entry.lastQueuedWorldMinute);
     prior.eventIds=normalizeEventIds([...prior.eventIds,...entry.eventIds]);
+    if(entry.failures)prior.failures=Math.max(prior.failures||0,entry.failures);
     if(entry.retryAfterWorldMinute!==null)prior.retryAfterWorldMinute=Math.max(prior.retryAfterWorldMinute??0,entry.retryAfterWorldMinute);
   }
   world.cognitionQueue=[...merged.values()];
@@ -93,11 +95,16 @@ export function queueCognition(world,citizen,reason,basePriority=.45,at=world.cl
     entry.occurrences=Math.min(MAX_OCCURRENCES,entry.occurrences+1);
     entry.lastQueuedWorldMinute=Number(at)||0;
     if(eventId)entry.eventIds=normalizeEventIds([...entry.eventIds,String(eventId)]);
+    if(keyReason==='human_direction'&&eventId&&options.failures===undefined){
+      entry.retryAfterWorldMinute=null;
+      delete entry.failures;
+    }
     if(options.retryAfterWorldMinute!==undefined)entry.retryAfterWorldMinute=Number(options.retryAfterWorldMinute)||null;
   }else{
     entry=normalizeEntry({citizenId:citizen.id,reason:keyReason,basePriority:local.basePriority,occurrences:1,firstQueuedWorldMinute:at,lastQueuedWorldMinute:at,eventIds:eventId?[String(eventId)]:[],retryAfterWorldMinute:options.retryAfterWorldMinute},at);
     queue.push(entry);
   }
+  if(options.failures)entry.failures=options.failures;
   if(queue.length>MAX_QUEUE_ENTRIES){
     queue.sort((a,b)=>b.lastQueuedWorldMinute-a.lastQueuedWorldMinute||b.basePriority-a.basePriority);
     queue.length=MAX_QUEUE_ENTRIES;
