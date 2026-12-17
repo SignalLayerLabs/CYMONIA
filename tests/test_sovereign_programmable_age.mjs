@@ -108,6 +108,39 @@ test('repeated strategy failures back off per citizen and a new direction supers
   assert.equal(direction().failures,undefined);
 });
 
+test('GLM chat completion envelopes supply actual decisions to both independent queues',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const answers=[{intent:'explore',focus:null},{action:'read',path:sourcePath,goal:'Study the air'}];
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',AI:{run:async()=>{
+    const completion={choices:[{index:0,message:{role:'assistant',content:JSON.stringify(answers.shift())}}],
+      usage:{prompt_tokens:120,completion_tokens:30}};
+    return answers.length?completion:{result:completion};
+  }}});
+  const pending=[];
+  instance.ctx.waitUntil=work=>pending.push(work);
+  instance.programmableHost=async()=>host;
+  const world=instance.world,actor=world.citizens[0];
+  queueCognition(world,actor,'human_direction',1,0,'request');
+  await instance.processCognition(1,{reason:'human_direction'});
+  assert.equal(actor.activeGoal?.intent,'explore');
+  await instance.processDevelopment();
+  await Promise.all(pending);
+  assert.equal(await instance.processDevelopment(),true);
+  assert.equal(world.programmableAge.journal.at(-1).type,'SOFTWARE_SOURCE_READ');
+  assert.equal(world.runtime.neuronBudget.promptTokens,240);
+  assert.equal(world.runtime.developmentStatus,'recorded');
+});
+
+test('empty assistant completions never create a fallback AI strategy',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage,{AI:{run:async()=>({choices:[{message:{role:'assistant',content:null}}]})}});
+  const world=instance.world,actor=world.citizens[0],before=actor.activeGoal;
+  queueCognition(world,actor,'human_direction',1,0,'request');
+  await instance.processCognition(1,{reason:'human_direction'});
+  assert.equal(actor.activeGoal,before);
+  assert.equal(world.ledger.at(-1).type,'COGNITION_DEFERRED');
+});
+
 test('waiting for a voluntary development decision does not block canonical persistence',async t=>{
   const storage=sqliteStorage();t.after(()=>storage.db.close());
   let respond;

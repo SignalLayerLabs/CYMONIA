@@ -93,6 +93,18 @@ const VERIFIED_BACKING_KEY='knowledge-backing-proof-v1';
 function json(data,status=200,headers={}){
   return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 }
+function modelDecision(answer){
+  const result=answer?.result??answer;
+  const payload=result?.response??result;
+  // GLM exposes the chat completion schema. Only assistant content can
+  // be a decision. A refusal or empty choice must never become a strategy.
+  if(Array.isArray(payload?.choices)){
+    const message=payload.choices[0]?.message;
+    if(message?.role!=='assistant'||message.refusal||!message.content)throw new Error('ai_decision_missing');
+    return parseJsonText(message.content);
+  }
+  return parseJsonText(payload);
+}
 function parseJsonText(value){
   if(value&&typeof value==='object'&&!Array.isArray(value))return value;
   const raw=String(value||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
@@ -159,9 +171,8 @@ async function askAI(env,context){
   const model=env.BRAIN_MODEL||MODEL;
   const out=await env.AI.run(model,{messages:[{role:'system',content:AI_SYSTEM_PROMPT},{role:'user',content:JSON.stringify(context)}],
     max_completion_tokens:completionTokensFor(context),temperature:.45,...jsonOptions(model)});
-  const text=out?.response??out?.result?.response??out?.result??out;
-  const usage=out?.usage??out?.result?.usage??out?.result?.response?.usage??null;
-  return {strategy:sanitizeAIStrategy(parseJsonText(text)),usage};
+  const usage=out?.usage??out?.result?.usage??out?.result?.response?.usage??out?.response?.usage??null;
+  return {strategy:sanitizeAIStrategy(modelDecision(out)),usage};
 }
 const DEVELOPMENT_PROMPT=`You are a citizen of CYMONIA. Decide for yourself whether to use programming. If you have no reason to work, return {"action":"pass"}. Otherwise choose an original goal from your interests and observations. Explore the real JavaScript source under /source/world and the documentation under /source/docs. Begin with a relevant source read and your goal. The writable, shared project tree is /workspace. Return one JSON action per turn with an optional goal.
 Read with {"action":"read","path":"/source/docs/architecture/programmable-age.md","start":1}. Write native ECMAScript with {"action":"edit","revision":0,"edits":[{"path":"/workspace/my-module.js","source":"module source"}]} (null deletes a file). Use {"action":"test","scope":"world","revision":0,"path":"/workspace/my-module.js","reads":[{"path":[]}]} to try it. To activate it, change the action to "install". Use the current workspace revision.
@@ -1374,8 +1385,8 @@ export class SovereignWorld {
         const {answer,error}=inFlight.outcome;
         if(error)throw error;
         if(inFlight.day===budget.day)reconcilePrepaidNeurons(budget,inFlight.prepaid,
-          answer?.usage??answer?.result?.usage??null,inFlight.model,inFlight.rates);
-        const decision=parseJsonText(answer?.response??answer?.result?.response??answer?.result??answer);
+          answer,inFlight.model,inFlight.rates);
+        const decision=modelDecision(answer);
         if(typeof decision?.action!=='string')throw new Error('development_invalid_json');
         const citizen=world.citizens.find(c=>c.id===inFlight.citizenId&&c.alive);
         if(!citizen){runtime.developmentStatus='actor_unavailable';return false;}
