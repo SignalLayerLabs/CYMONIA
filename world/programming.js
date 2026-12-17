@@ -1,3 +1,4 @@
+import {holderCandidates,temporaryShelters} from './decision-objects.js';
 import {appendEvent} from './ledger.js';
 import {stableId} from './rng.js';
 import {strongestGrievance} from './destruction.js';
@@ -91,7 +92,7 @@ function resolveSelector(world,citizen,step,at){
     const d=nearest(ds,citizen);return d?{id:d.id,position:d.position,entity:d}:null;
   }
   if(step.selector==='nearest_known_structure'||step.selector==='nearest_damaged_structure'){
-    let xs=[...(world.buildings||[]),...(world.objects||[]).filter(o=>o.kind==='temporary_shelter'&&o.quantity>0)]
+    let xs=[...(world.buildings||[]),...temporaryShelters(world)]
       .filter(x=>x.position&&known(citizen,x.id)&&Number(x.condition??1)>0);
     if(step.selector==='nearest_damaged_structure')xs=xs.filter(x=>Number(x.condition??1)<.82);
     const x=nearest(xs,citizen);return x?{id:x.id,position:x.position,entity:x}:null;
@@ -110,11 +111,11 @@ function resolveSelector(world,citizen,step,at){
     return x?{id:x.id,position:x.position,entity:x}:null;
   }
   if(step.selector==='loose_known_object'){
-    const xs=(world.objects||[]).filter(o=>o.quantity>0&&(o.holderId===null||o.holderId===undefined)&&o.position&&known(citizen,o.id));
+    const xs=holderCandidates(world,null).filter(o=>o.quantity>0&&(o.holderId===null||o.holderId===undefined)&&o.position&&known(citizen,o.id));
     const x=nearest(xs,citizen);return x?{id:x.id,position:x.position,entity:x}:null;
   }
   if(step.selector==='held_object'){
-    const x=(world.objects||[]).find(o=>o.quantity>0&&o.holderId===citizen.id);
+    const x=holderCandidates(world,citizen.id).find(o=>o.quantity>0&&o.holderId===citizen.id);
     return x?{id:x.id,position:citizen.position,entity:x}:null;
   }
   return null;
@@ -125,15 +126,18 @@ function triggerMatches(world,citizen,program,at){
   if(kind==='open_project')return (world.projects||[]).some(p=>p.status==='construction'&&
     (p.initiatorId===citizen.id||known(citizen,p.id)));
   if(kind==='known_structure')return (world.buildings||[]).some(b=>b.condition>0&&known(citizen,b.id));
-  if(kind==='held_material')return (world.objects||[]).some(o=>o.holderId===citizen.id&&o.quantity>0&&!o.reservedProjectId);
+  if(kind==='held_material')return holderCandidates(world,citizen.id).some(o=>o.holderId===citizen.id&&o.quantity>0&&!o.reservedProjectId);
   if(kind==='high_sleep')return Number(citizen.body.sleepPressure||0)>=55+t*40;
   if(kind==='low_hydration')return Number(citizen.body.hydration||100)<=55-t*35;
   if(kind==='low_calories')return Number(citizen.body.calories||100)<=55-t*35;
   if(kind==='rain')return Number(world.environment?.precipitation||0)>=t;
   if(kind==='grievance')return Boolean(strongestGrievance(world,citizen,at)?.severity>=Math.max(.08,t*.6));
   if(kind==='resource_known')return (world.resourceDeposits||[]).some(d=>d.quantity>0&&known(citizen,d.id));
-  if(kind==='damaged_structure')return [...(world.buildings||[]),...(world.objects||[])].some(x=>x.position&&known(citizen,x.id)&&Number(x.condition??1)>0&&Number(x.condition??1)<.75);
-  if(kind==='loose_object')return (world.objects||[]).some(o=>o.quantity>0&&(o.holderId===null||o.holderId===undefined)&&known(citizen,o.id));
+  if(kind==='damaged_structure'){
+    const damaged=x=>x.position&&Number(x.condition??1)>0&&Number(x.condition??1)<.75&&known(citizen,x.id);
+    return (world.buildings||[]).some(damaged)||(world.objects||[]).some(damaged);
+  }
+  if(kind==='loose_object')return holderCandidates(world,null).some(o=>o.quantity>0&&(o.holderId===null||o.holderId===undefined)&&known(citizen,o.id));
   if(kind==='near_citizen')return (world.citizens||[]).some(c=>c.alive&&c.id!==citizen.id&&known(citizen,c.id)&&dist(citizen.position,c.position)<=10);
   return false;
 }
@@ -141,7 +145,7 @@ function actionFor(world,citizen,step,target){
   const base={type:step.type,durationMinutes:step.type==='REST'?20:step.type==='DESTROY'||step.type==='DISMANTLE'?45:12,purpose:'self_directed',concepts:[]};
   if(step.type==='OBSERVE'||step.type==='REST')return base;
   if(step.type==='DROP'){
-    const held=(world.objects||[]).find(o=>o.holderId===citizen.id&&o.quantity>0);
+    const held=holderCandidates(world,citizen.id).find(o=>o.holderId===citizen.id&&o.quantity>0);
     return held?{...base,payload:{objectId:held.id}}:null;
   }
   if(!target)return null;
@@ -156,13 +160,13 @@ function actionFor(world,citizen,step,target){
   if(step.type==='COMMUNICATE')return {...base,targetId:target.id,payload:{primitiveSignal:step.signal||'attention'}};
   if(step.type==='CARE')return {...base,targetId:target.id};
   if(step.type==='TRANSFER'){
-    const held=(world.objects||[]).find(o=>o.holderId===citizen.id&&o.quantity>0);
+    const held=holderCandidates(world,citizen.id).find(o=>o.holderId===citizen.id&&o.quantity>0);
     return held?{...base,targetId:target.id,payload:{objectId:held.id}}:null;
   }
-  if(step.type==='EXPERIMENT'&&step.operations){const ids=[target.id,...(world.objects||[]).filter(o=>o.holderId===citizen.id&&o.id!==target.id&&o.quantity>0&&!o.reservedProjectId).slice(0,7).map(o=>o.id)];const maxSlot=Math.max(...step.operations.flatMap(op=>[op.target,op.source,op.tool].filter(Number.isInteger)));if(maxSlot>=ids.length)return null;return {...base,payload:{operations:structuredClone(step.operations),inputObjectIds:ids.slice(0,maxSlot+1)}};}
+  if(step.type==='EXPERIMENT'&&step.operations){const ids=[target.id,...holderCandidates(world,citizen.id).filter(o=>o.holderId===citizen.id&&o.id!==target.id&&o.quantity>0&&!o.reservedProjectId).slice(0,7).map(o=>o.id)];const maxSlot=Math.max(...step.operations.flatMap(op=>[op.target,op.source,op.tool].filter(Number.isInteger)));if(maxSlot>=ids.length)return null;return {...base,payload:{operations:structuredClone(step.operations),inputObjectIds:ids.slice(0,maxSlot+1)}};}
   if(step.type==='EXPERIMENT')return {...base,targetId:target.id,payload:{targetIds:[target.id],methodCode:'observe'}};
   if(step.type==='REPAIR'){
-    const material=(world.objects||[]).find(o=>o.holderId===citizen.id&&o.quantity>0&&o.id!==target.id);
+    const material=holderCandidates(world,citizen.id).find(o=>o.holderId===citizen.id&&o.quantity>0&&o.id!==target.id);
     return material?{...base,targetId:target.id,payload:{materialObjectId:material.id,effortMinutes:30}}:null;
   }
   if(step.type==='DESTROY'||step.type==='DISMANTLE')return {...base,targetId:target.id,payload:{effortMinutes:45}};

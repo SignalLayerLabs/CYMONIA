@@ -1,3 +1,4 @@
+import {holderCandidates,temporaryShelters} from './decision-objects.js';
 import {riverHydrology,trailMultiplierAt} from './living-world.js';
 const TAU=Math.PI*2;
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
@@ -27,14 +28,15 @@ function structureRadius(entity){
   const mass=Math.max(0,Number(entity?.massKg)||0);
   return clamp(2.25+Math.sqrt(mass)/24,2.25,3.55);
 }
-export function temporaryShelters(world){
-  return (world?.objects||[]).filter(object=>object.kind==='temporary_shelter'&&object.quantity>0);
-}
+export {temporaryShelters};
 export function structureOccupancyAt(world,x,y,{ignoreId=null,shelters=world?.objects||[]}={}){
   for(const b of world?.buildings||[]){
     if(b.id===ignoreId||!b.position||!(Number(b.massKg||1)>0)||Number(b.condition??1)<=0)continue;
+    const dx=x-b.position.x,dy=y-b.position.y;
+    // The usual radius is capped at 3.55. A custom footprint may be larger.
+    if((Math.abs(dx)>3.55||Math.abs(dy)>3.55)&&!(Number(b.footprintRadius)>3.55))continue;
     const r=structureRadius(b);
-    if(Math.hypot(x-b.position.x,y-b.position.y)<r)return {entity:b,radius:r};
+    if(Math.hypot(dx,dy)<r)return {entity:b,radius:r};
   }
   for(const p of world?.projects||[]){
     if(p.id===ignoreId||p.status!=='construction'||!p.site)continue;
@@ -48,7 +50,7 @@ export function structureOccupancyAt(world,x,y,{ignoreId=null,shelters=world?.ob
   }
   return null;
 }
-export function resolveAccessibleTarget(world,citizen,target,targetId=null,shelters){
+export function resolveAccessibleTarget(world,citizen,target,targetId=null,shelters=temporaryShelters(world)){
   const t={x:clamp(Number(target?.x)||0,1,99),y:clamp(Number(target?.y)||0,1,99)};
   const occupied=structureOccupancyAt(world,t.x,t.y,{ignoreId:targetId,shelters});if(!occupied)return t;
   const c=occupied.entity.position,from=citizen?.position||{x:c.x-1,y:c.y};let dx=from.x-c.x,dy=from.y-c.y,n=Math.hypot(dx,dy);if(n<.001){dx=1;dy=0;n=1;}const r=occupied.radius+.35;return {x:clamp(c.x+dx/n*r,1,99),y:clamp(c.y+dy/n*r,1,99)};
@@ -58,7 +60,7 @@ function firstPathCollision(world,from,to,targetId,shelters,samples=40){for(let 
 export function routePath(world,citizen,target,targetId=null,shelters=temporaryShelters(world)){const from={...citizen.position},to=resolveAccessibleTarget(world,citizen,target,targetId,shelters),collision=firstPathCollision(world,from,to,targetId,shelters);if(!collision)return[from,to];const c=collision.entity.position,r=collision.radius+1,dx=to.x-from.x,dy=to.y-from.y,n=Math.hypot(dx,dy)||1,px=-dy/n,py=dx/n,preferred=((Math.floor(from.x*13+from.y*7+to.x*5+to.y*11))&1)?1:-1;for(const side of [preferred,-preferred]){const waypoint={x:clamp(c.x+px*r*side,1,99),y:clamp(c.y+py*r*side,1,99)};if(structureOccupancyAt(world,waypoint.x,waypoint.y,{ignoreId:targetId,shelters}))continue;const first=firstPathCollision(world,from,waypoint,targetId,shelters,28),second=firstPathCollision(world,waypoint,to,targetId,shelters,28);if(!first&&!second)return[from,waypoint,to];}return[from,to];}
 function segmentSamples(world,a,b,targetId,shelters,count=12){let terrainTotal=0,structurePenalty=0,waterSamples=0,trailTotal=0;const kinds=new Set();for(let i=0;i<=count;i++){const t=i/count,x=a.x+(b.x-a.x)*t,y=a.y+(b.y-a.y)*t,terrain=terrainAt(world,x,y),trailMultiplier=trailMultiplierAt(world,x,y);terrainTotal+=terrain.movementCost*trailMultiplier;trailTotal+=trailMultiplier;kinds.add(terrain.kind);if(terrain.kind==='river')waterSamples++;if(structureOccupancyAt(world,x,y,{ignoreId:targetId,shelters}))structurePenalty+=.8;}return{distance:Math.hypot(b.x-a.x,b.y-a.y),terrainTotal,count:count+1,structurePenalty,waterSamples,trailTotal,kinds};}
 
-export function carriedMassKg(world,citizen){let kg=0;for(const o of world?.objects||[])if(o.holderId===citizen.id&&o.quantity>0)kg+=Math.max(0,Number(o.quantity)||0)*Math.max(0,Number(o.massPerUnitKg)||1);return kg;}
+export function carriedMassKg(world,citizen){let kg=0;for(const o of holderCandidates(world,citizen.id))if(o.holderId===citizen.id&&o.quantity>0)kg+=Math.max(0,Number(o.quantity)||0)*Math.max(0,Number(o.massPerUnitKg)||1);return kg;}
 export function travelProfile(world,citizen,target,{targetId=null,samples=24}={}){
   // Obstacles stay fixed throughout this synchronous route calculation.
   const shelters=temporaryShelters(world);

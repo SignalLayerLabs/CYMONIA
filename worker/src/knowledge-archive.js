@@ -220,7 +220,7 @@ function compactEntityList(archive,values){
     if(code===undefined)return typeof value!=='string'&&Array.prototype.includes.call(list,value);
     if(!membership){
       membership=new CodeMembership(archive.columnStrings.length);
-      for(let i=0;i<column.length;i++)membership.set(column.readCode(i),true);
+      for(let i=0,n=column.length;i<n;i++)membership.set(column.readCode(i),true);
     }
     return membership.has(code);
   };
@@ -237,6 +237,7 @@ function compactEntityList(archive,values){
     return read(offset<0?column.length+offset:offset);
   };
   const includes=(value,fromIndex)=>{
+    if(membership&&fromIndex===undefined&&typeof value==='string')return has(value);
     const code=value===null?0:archive.columnStringCodes.get(value);
     if(code!==undefined)return column.indexOfCode(code,fromIndex)!==-1;
     if(typeof value==='string')return false;
@@ -971,7 +972,7 @@ class ArchivedKnowledge {
     if(!this.conceptMembership){
       this.conceptMembership=new CodeMembership(this.archive.columnStrings.length);
       const readActive=columnStorage.get(this.active).read;
-      for(let i=0;i<this.concepts.length;i++)if(readActive(i))this.conceptMembership.set(this.concepts.readCode(i),true);
+      for(let i=0,n=this.concepts.length;i<n;i++)if(readActive(i))this.conceptMembership.set(this.concepts.readCode(i),true);
     }
     return this.conceptMembership.has(code);
   }

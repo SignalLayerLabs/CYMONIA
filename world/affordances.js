@@ -1,3 +1,4 @@
+import {holderCandidates} from './decision-objects.js';
 import {knows,knowsEntity} from './epistemics.js';
 import {ensureCognitionState,outcomeModifier} from './cognition-state.js';
 import {resourceConceptId,explorationCellKey} from './perception.js';
@@ -15,7 +16,7 @@ import {neuralActivations,neuralPreference,neuralScratch} from './neural-brain.j
 
 const clamp01=value=>Math.max(0,Math.min(1,Number(value)||0));
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-const heldObjects=(world,citizen)=>world.objects.filter(object=>object.holderId===citizen.id&&object.quantity>0&&!object.reservedProjectId);
+const heldObjects=(world,citizen)=>holderCandidates(world,citizen.id).filter(object=>object.holderId===citizen.id&&object.quantity>0&&!object.reservedProjectId);
 const relation=(citizen,targetId)=>citizen.relationships?.[targetId]||{};
 
 export const AFFORDANCE_WEIGHTS=Object.freeze({
@@ -326,7 +327,7 @@ export function enumerateAffordances(world,citizen,at=world.clock.worldMinute,in
   }
 
 
-  const looseKnown=(world.objects||[]).filter(object=>object.quantity>0&&(object.holderId===null||object.holderId===undefined)&&object.position&&dist(citizen.position,object.position)<=14&&knowsEntity(citizen,object.id)).slice(0,6);
+  const looseKnown=holderCandidates(world,null).filter(object=>object.quantity>0&&(object.holderId===null||object.holderId===undefined)&&object.position&&dist(citizen.position,object.position)<=14&&knowsEntity(citizen,object.id)).slice(0,6);
   for(const object of looseKnown){
     const distance=dist(citizen.position,object.position);
     candidates.push({family:'pickup',key:`pickup:${object.id}`,targetId:object.id,utility:.10,inventoryFit:.35,novelty:object.provenance?.type==='DESTRUCTION_SALVAGE'?.42:.12,effort:Math.min(.35,distance/40),risk:.03,proposal:proposal('pickup',[],distance>1.5?[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(distance*2)),targetId:object.id,targetPosition:object.position,purpose:'self_directed',concepts:[]},{type:'PICKUP',durationMinutes:5,targetId:object.id,purpose:'self_directed',concepts:[]}]:[{type:'PICKUP',durationMinutes:5,targetId:object.id,purpose:'self_directed',concepts:[]}])});
