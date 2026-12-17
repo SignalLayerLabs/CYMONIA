@@ -1,7 +1,7 @@
 import {executeGuest,guestPath} from './guest-javascript.js';
 import {hash32} from '../../world/rng.js';
 import {renewNaturalResources} from '../../world/environment.js';
-import {applyWorldEdits,normalizeWorldReads,normalizeWorldResult,readWorldPages} from '../../world/world-kernel.js';
+import {applyWorldEdits,normalizeSourceReads,normalizeWorldReads,normalizeWorldResult,readWorldPages} from '../../world/world-kernel.js';
 import {
   discoverProgramming,recordDevelopment,recordWorldRelease,updateDevelopmentGoal,validateRealmResult,worldFile,writeWorldFiles,
 } from '../../world/programmable-age.js';
@@ -20,22 +20,32 @@ function feedback(project,value){
   project.feedback=String(value).slice(0,FEEDBACK_LIMIT);
 }
 
-function worldInput(world,from,to,reads){
+function worldInput(world,from,to,reads,sourceFiles,sourceReads=[]){
+  const time=world.programmableAge.time;
+  const minute=time?time.minute+(from-time.anchor)*time.rate:from;
+  const delta=(to-from)*(time?.rate??1);
+  if(!Number.isFinite((minute+delta)*60000))throw new Error('Simulation clock overflow');
   return {
-    frame:{from,to,delta:to-from,seed:world.seed},
+    frame:{from:minute,to:minute+delta,delta,rate:time?.rate??1,seed:world.seed},
     realm:world.programmableAge.realm,
     revision:world.programmableAge.revision,
+    sources:sourceReads.map(({path,start})=>{
+      const source=worldFile(world.programmableAge,sourceFiles,path);
+      if(typeof source!=='string')return {path,start,missing:true};
+      const text=source.slice(start,start+4096);
+      return {path,start,text,next:start+text.length<source.length?start+text.length:null};
+    }),
     views:readWorldPages(world,reads),
   };
 }
 
 export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispatch=null}={}){
   function run(world,path,entry,input,files,mount=sourceFiles,imports=null){
-    const age=world.programmableAge,minute=world.clock.worldMinute;
+    const age=world.programmableAge,minute=entry==='stepWorld'?input.frame.from:world.clock.worldMinute;
     const seed=hash32(`${world.seed}|${minute}|${path}`);
     if(dispatch)return dispatch({
       path,entry,input,seed,minute,
-      files:Object.fromEntries(Object.entries(files).map(([name,hash])=>[name,age.sources[hash]])),
+      files:Object.fromEntries(Object.entries(files).map(([name,hash])=>[name,hash===null?null:age.sources[hash]])),
       sourceRevision:mount===sourceFiles?sourceRevision:null,
       mount:mount===sourceFiles?null:mount,
       knownImports:Object.keys(imports||{}),
@@ -45,7 +55,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     });
     return executeGuest(machine,{path,entry,input,minute,seed,readFile:name=>{
       const source=worldFile(age,mount,name,files);
-      if(imports&&Object.hasOwn(mount,name))imports[name]=source;
+      if(imports&&!Object.hasOwn(files,name)&&Object.hasOwn(mount,name))imports[name]=source;
       return source;
     }});
   }
@@ -64,6 +74,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
         position:actor.position,curiosity:actor.psychology.curiosity,recentWork:facts},
       conditions:{temperature:world.environment.temperatureC,precipitation:world.environment.precipitation},
       revision:age?.revision??0,sourceRevision,minute:world.clock.worldMinute,
+      discovered:Boolean(age),
       ...(lastAttempt?{lastAttempt}:{}),
       project:project?{goal:project.goal,feedback:project.feedback,files:project.opened.map(({path,start})=>{
         const lines=worldFile(age,sourceFiles,path)?.split('\n')||[];
@@ -72,8 +83,9 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
       installation:age?.installation?{path:age.installation.path,revision:age.installation.revision,
         scope:age.installation.scope||'environment',fault:age.installation.fault||null}:null,
       projects:Object.values(age?.projects||{}).slice(-8).map(({actorId,goal})=>({actorId,goal})),
-      workspace:Object.keys(age?.files||{}).slice(0,80),
-      sourceTree:Object.keys(sourceFiles),
+      workspace:Object.keys(age?.files||{}).filter(path=>age.files[path]!==null),
+      sourceTree:Object.keys(sourceFiles).filter(path=>age?.files[path]!==null),
+      removedModules:Object.keys(age?.files||{}).filter(path=>age.files[path]===null),
     };
   }
 
@@ -120,20 +132,24 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
           break;
         }
         case 'edit': {
-          const version=await writeWorldFiles(world,actor,decision.revision,decision.edits);
+          const version=await writeWorldFiles(world,actor,decision.revision,decision.edits,'editor',sourceFiles);
           feedback(project,`Saved workspace revision ${version.revision}`);
+          if(decision.install)return turn(world,actor,{action:'install',scope:'world',revision:version.revision,
+            path:decision.install.path,reads:decision.install.reads,sourceReads:decision.install.sourceReads});
           break;
         }
         case 'test':
         case 'install': {
           path=guestPath(decision.path);
           if(decision.revision!==age.revision)throw new Error('Test the current workspace revision');
-          if(!path.startsWith('/workspace/')||!Object.hasOwn(age.files,path))throw new Error('Choose a module in the workspace');
-          const scope=decision.scope??'environment';
+          if(!age.files[path])throw new Error('Choose a committed module');
+          const module=age.sources[age.files[path]];
+          const scope=decision.scope??(/\bfunction\s+step\s*\(/.test(module)&&!module.includes('stepWorld')?'environment':'world');
           if(!['world','environment'].includes(scope))throw new Error('Choose world or environment scope');
           const from=world.clock.worldMinute,to=from+1;
           const reads=scope==='world'?normalizeWorldReads(decision.reads??[{path:[]}]):undefined;
-          const input=scope==='world'?worldInput(world,from,to,reads):frameInput(world,from,to);
+          const sourceReads=scope==='world'?normalizeSourceReads(decision.sourceReads):undefined;
+          const input=scope==='world'?worldInput(world,from,to,reads,sourceFiles,sourceReads):frameInput(world,from,to);
           const sourceImports={},installedFiles=age.files,revision=age.revision;
           const value=await run(world,path,scope==='world'?'stepWorld':'step',input,installedFiles,sourceFiles,sourceImports);
           if(age.revision!==revision)throw new Error('Workspace changed during the test');
@@ -143,7 +159,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
           if(decision.action==='install'){
             const release=recordWorldRelease(world,actor,'WORLD_RULE_INSTALLED',{path,revision:age.revision,component:scope});
             age.installation={path,revision:age.revision,files:{...age.files},actorId:actor.id,worldMinute:world.clock.worldMinute,
-              releaseId:release.eventId,sourceRevision,sourceImports,scope,reads,applied:0,changes:[],fault:null};
+              releaseId:release.eventId,sourceRevision,sourceImports,scope,reads,sourceReads,applied:0,changes:[],fault:null};
           }
           feedback(project,scope==='world'
             ?`World test passed at revision ${age.revision}. ${tested} edits accepted in the trial frame.`
@@ -152,12 +168,12 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
         }
         case 'tool': {
           path=guestPath(decision.path);
-          if(decision.revision!==age.revision||!Object.hasOwn(age.files,path))throw new Error('Choose a tool at the current revision');
+          if(decision.revision!==age.revision||!age.files[path])throw new Error('Choose a tool at the current revision');
           const result=await run(world,path,'develop',{input:decision.input??null,files:Object.fromEntries(
             Object.entries(age.files).map(([name,hash])=>[name,age.sources[hash]])),
           },age.files);
           if(!Array.isArray(result?.edits)||!result.edits.length)throw new Error('Tool must return a non-empty edits array');
-          const version=await writeWorldFiles(world,actor,decision.revision,result.edits,path);
+          const version=await writeWorldFiles(world,actor,decision.revision,result.edits,path,sourceFiles);
           feedback(project,`Tool wrote workspace revision ${version.revision}`);
           recordDevelopment(world,actor,'SOFTWARE_TOOL_EXECUTED',{path,revision:version.revision});
           break;
@@ -190,7 +206,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     const mount=installation.sourceRevision===sourceRevision?sourceFiles:installation.sourceImports||{};
     const sourceImports=mount===sourceFiles?{...installation.sourceImports}:null;
     try{
-      const input=scope==='world'?worldInput(world,from,to,installation.reads||[]):frameInput(world,from,to);
+      const input=scope==='world'?worldInput(world,from,to,installation.reads||[],sourceFiles,installation.sourceReads):frameInput(world,from,to);
       const read=value=>{
         try{return {input,result:scope==='world'?normalizeWorldResult(value):validateRealmResult(input,value),sourceImports};}
         catch(error){return {error};}
@@ -239,16 +255,22 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     catch(error){recordFault(world,installation,to,error);return false;}
     if(sourceImports)installation.sourceImports=sourceImports;
     if(result.reads)installation.reads=result.reads;
+    if(result.sourceReads)installation.sourceReads=result.sourceReads;
     if(result.realm!==undefined)age.realm=result.realm;
+    if(result.time!==undefined){
+      if(result.time===null)delete age.time;
+      else age.time={...result.time,anchor:to};
+      changes.push('time');
+    }
     installation.replacesSimulation=!result.baseline;
     if(!result.baseline)world.clock.worldMinute=to;
     recordExecution(world,installation,from,to,changes);
     if(result.software){
       const {revision,edits,install}=result.software,actor={id:installation.actorId};
       try{
-        const version=await writeWorldFiles(world,actor,revision,edits,installation.path);
+        const version=await writeWorldFiles(world,actor,revision,edits,installation.path,sourceFiles);
         if(install)await turn(world,actor,{action:'install',scope:'world',revision:version.revision,
-          path:install.path,reads:install.reads});
+          path:install.path,reads:install.reads,sourceReads:install.sourceReads});
       }catch(error){
         recordDevelopment(world,actor,'SOFTWARE_FAILED',{action:'publish',path:installation.path,
           message:String(error.message).slice(0,FEEDBACK_LIMIT)});

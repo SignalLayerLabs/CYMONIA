@@ -156,7 +156,10 @@ The result is physical continuity: paths, construction, resource pressure and ha
 
 Citizens can work with real JavaScript modules in a shared world filesystem.
 The Observer records source revisions, tests, and world-rule executions.
-The initial integration replaces the climate rule through an isolated runtime.
+Citizens can rewrite in-world copies of native modules, install a JavaScript
+kernel that takes over simulation pulses, and publish its successors. A kernel
+can define its own clock and change the world without a human approval step.
+The host retains account bindings, durable sequencing and execution isolation.
 See [The Programmable Age architecture](docs/architecture/programmable-age.md).
 
 ### Destruction, repair and self-programming

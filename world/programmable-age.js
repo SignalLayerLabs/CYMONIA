@@ -25,12 +25,12 @@ export function recordDevelopment(world,citizen,type,detail){
 }
 
 function filePath(path){
-  if(typeof path!=='string'||path.length>160||!/^\/workspace\/(?:[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/.test(path))
-    throw new Error('Write files under /workspace using normal filenames');
+  if(typeof path!=='string'||path.length>160||!/^\/(?:workspace|source\/world)\/(?:[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/.test(path))
+    throw new Error('Write files under /workspace or /source/world using normal filenames');
   return path;
 }
 
-export async function writeWorldFiles(world,citizen,expected,edits,authoring='editor'){
+export async function writeWorldFiles(world,citizen,expected,edits,authoring='editor',mount={}){
   const age=world.programmableAge;
   if(age.revision!==expected)throw new Error('Workspace changed. Read the current revision and rebase the edit.');
   if(!Array.isArray(edits)||!edits.length)throw new Error('No file changes');
@@ -38,19 +38,34 @@ export async function writeWorldFiles(world,citizen,expected,edits,authoring='ed
   let sourceBytes=Object.values(sources).reduce((sum,source)=>sum+encode(source).length,0);
   for(const edit of edits){
     const path=filePath(edit?.path),previous=files[path]??null;
+    const current=worldFile({sources},mount,path,files);
+    if(edit.restore===true){
+      if(!own(mount,path)||!own(files,path))throw new Error('Choose a modified bundled module to restore');
+      delete files[path];
+      changes.push({path,previous,hash:null,restored:true});
+      continue;
+    }
     let hash=null;
     if(edit.source===null){
-      if(!previous)throw new Error('Cannot delete a missing file');
-      delete files[path];
+      if(typeof current!=='string')throw new Error('Cannot delete a missing file');
+      // A tombstone shadows the bundled module even in a pinned installation.
+      if(own(mount,path))files[path]=null;else delete files[path];
     }else{
-      if(typeof edit.source!=='string')throw new Error('File source must be a string');
-      const bytes=encode(edit.source);
+      let source=edit.source;
+      if(own(edit,'find')){
+        if(typeof current!=='string'||typeof edit.find!=='string'||!edit.find||typeof edit.replace!=='string'||
+          current.indexOf(edit.find)<0||current.indexOf(edit.find)!==current.lastIndexOf(edit.find))
+          throw new Error('Choose one unique source fragment and provide a replacement string');
+        source=current.replace(edit.find,()=>edit.replace);
+      }
+      if(typeof source!=='string')throw new Error('File source must be a string');
+      const bytes=encode(source);
       if(bytes.length>FILE_BYTES)throw new Error('File exceeds the checkpoint transfer budget');
       hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
-      if(!own(sources,hash)){sources[hash]=edit.source;sourceBytes+=bytes.length;}
+      if(!own(sources,hash)){sources[hash]=source;sourceBytes+=bytes.length;}
       files[path]=hash;
     }
-    if(previous!==hash)changes.push({path,previous,hash});
+    if(previous!==hash||edit.source===null)changes.push({path,previous,hash});
   }
   if(!changes.length)throw new Error('No file changes');
   const version={revision:expected+1,parent:expected,authorId:citizen.id,worldMinute:world.clock.worldMinute,changes,authoring};
@@ -64,7 +79,7 @@ export async function writeWorldFiles(world,citizen,expected,edits,authoring='ed
 }
 
 export function worldFile(age,sourceFiles,path,files=age.files){
-  if(own(files,path))return age.sources[files[path]];
+  if(own(files,path))return files[path]===null?undefined:age.sources[files[path]];
   return own(sourceFiles,path)?sourceFiles[path]:undefined;
 }
 
@@ -103,7 +118,8 @@ export function publicProgrammableAge(world){
   projects:Object.values(age.projects).sort((a,b)=>b.worldMinute-a.worldMinute).slice(0,24).map(p=>({
     actorId:p.actorId,goal:p.goal,worldMinute:p.worldMinute,feedback:p.feedback
   })),
-  files:Object.entries(age.files).map(([path,hash])=>({path,hash})),
+  time:age.time,
+  files:Object.entries(age.files).filter(([,hash])=>hash!==null).map(([path,hash])=>({path,hash})),
   versions:age.versions.slice(-24),releases:(age.releases||[]).slice(-24),journal:age.journal.slice(-40)};
 }
 
