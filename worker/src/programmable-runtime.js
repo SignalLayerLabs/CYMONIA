@@ -52,6 +52,11 @@ function trackEffects(world,edits){
     .filter(item=>item.before!==item.after);
 }
 
+const BODY_START="import {withWorld} from '/source/world/live-draft.js';\n"+
+  'export function stepWorld(input) {\n'+
+  '  return withWorld(input, ({world,self,index,frame,views,realm,sources,revision,console})=>{\n';
+const BODY_END='\n  });\n}';
+
 function sharedCode(age){
   // Only surface references with observed effects. Drafts remain readable.
   const examples=[],seen=new Set();
@@ -63,8 +68,11 @@ function sharedCode(age){
     const release=age.releases?.findLast(r=>r.revision===v.revision&&r.path===file.path);
     if(!release||release.fault||!release.changes?.length)continue;
     seen.add(v.authorId);
-    examples.push({author:v.authorId,path:file.path,revision:v.revision,
-      source:age.sources[file.hash].slice(0,700),changes:release?.changes?.slice(0,6),fault:release?.fault});
+    const module=age.sources[file.hash];
+    const wrapped=module.startsWith(BODY_START)&&module.endsWith(BODY_END);
+    const authored=wrapped?module.slice(BODY_START.length,-BODY_END.length):module;
+    examples.push({author:v.authorId,path:file.path,revision:v.revision,format:wrapped?'body':'source',
+      source:authored.slice(0,700),changes:release.changes.slice(0,6)});
   }
   return examples;
 }
@@ -243,11 +251,11 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
           path=decision.path??('/workspace/author-'+hash32(actor.id).toString(16)+'.js');
           if(typeof decision.body!=='string'&&typeof decision.source!=='string')
             throw new Error('Provide a JavaScript function body or full module source');
+          // An author may paste a complete exported module into the body
+          // field. Compile it verbatim instead of nesting two exports.
           const source=typeof decision.source==='string'?decision.source:
-            "import {withWorld} from '/source/world/live-draft.js';\n"+
-            'export function stepWorld(input) {\n'+
-            '  return withWorld(input, ({world,self,index,frame,views,realm,sources,revision,console})=>{\n'+
-            decision.body+'\n  });\n}';
+            /^\s*export\s+(?:async\s+)?function\s+stepWorld\b/.test(decision.body)?decision.body:
+            BODY_START+decision.body+BODY_END;
           const version=await writeWorldFiles(world,actor,decision.revision,[{path,source}],'editor',sourceFiles);
           project.opened=[{path,start:1,column:0}];
           return turn(world,actor,{action:action==='run'?'execute':'install',scope:'world',

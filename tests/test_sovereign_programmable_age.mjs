@@ -700,3 +700,15 @@ test('guest assignments change live state through the normal transaction, with p
   assert.equal(b.psychology.curiosity,start+.001+.001);
   assert.equal(w.programmableAge.installation.applied,2);
 });
+
+test('shared excerpts omit editor scaffolding and pasted exports remain native modules',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),[a,b]=w.citizens;
+  host.discover(w,a);
+  const body='world.counter = 1;';
+  await host.turn(w,a,{action:'run',goal:'Count',revision:0,body});
+  assert.equal(host.context(w,b).sharedCode[0].source,body);
+  const module="export function stepWorld(){return {baseline:true,edits:[{path:['counter'],value:2}]};}";
+  await host.turn(w,b,{action:'run',goal:'Revise',revision:1,body:module});
+  assert.equal(w.counter,2);
+  assert.equal(host.context(w,a).sharedCode[0].source,module);
+});
