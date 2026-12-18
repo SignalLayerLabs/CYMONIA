@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createSovereignGenesis,publicWorld,advanceWorldTo,verifyLedger,compactLedger} from '../world/index.js';
+import {knows} from '../world/epistemics.js';
+import {buildCognitiveContext} from '../world/cognition.js';
+import {scoreAffordance} from '../world/affordances.js';
+import {createProgrammableHost} from '../worker/src/programmable-runtime.js';
+import {createHumanAvatar} from '../world/engine.js';
+import {sqliteStorage,wake} from './helpers/sovereign-sqlite.mjs';
+
+const env={CIVILIZATION_AWARENESS:'true'};
+test('one shared teaching reaches living residents and later arrivals, persists across wakes and creates no speech',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage,env),w=instance.world;
+  const [a,dead]=w.citizens;
+  dead.alive=dead.body.alive=false;
+  await instance.tick();
+  const first=publicWorld(w).civilization;
+  assert.equal(first.recipients,99);
+  assert.equal(first.statements.length,0);
+  assert.equal(dead.cognition.life,undefined);
+  assert.ok(knows(a,'life:embodied')&&knows(a,'life:civilization'));
+  const arrival=createHumanAvatar(w,{externalId:'github:never-public'});
+  await instance.tick();
+  assert.ok(arrival.cognition.life);
+  const context=buildCognitiveContext(w,arrival);
+  assert.match(context.life.teaching,/alive in CYMONIA/);
+  assert.equal(context.life.population,100);
+  assert.doesNotMatch(JSON.stringify(context.life),/never-public/);
+  compactLedger(w,1);
+  await instance.persist({forceSeal:true});
+  const {instance:again}=await wake(storage,env);
+  await again.tick();
+  assert.equal(publicWorld(again.world).civilization.eventId,first.eventId);
+  assert.equal(again.world.citizens[0].knowledge.filter(k=>k.concept==='life:civilization').length,1);
+  assert.ok(verifyLedger(again.world));
+});
+
+test('statements are voluntary and replyable, memory follows experience and a chosen intention changes local scoring',async()=>{
+  const {introduceCivilization}=await import('../world/civilization.js');
+  const w=createSovereignGenesis({realEpochMs:0}),[a,b]=w.citizens;
+  const host=createProgrammableHost(null,{},'test');
+  introduceCivilization(w);
+  advanceWorldTo(w,60000);
+  assert.ok(host.context(w,a).life.lastAction);
+  assert.equal(await host.turn(w,a,{action:'pass'}),false);
+  assert.equal(publicWorld(w).civilization.statements.length,0);
+  const option={family:'teach',key:'test',proposal:{actions:[{type:'TEACH'}]}};
+  const before=scoreAffordance(w,a,option);
+  const statement='I wonder what the others remember.';
+  assert.equal(await host.turn(w,a,{action:'reflect',statement,focusAction:'TEACH'}),true);
+  assert.ok(scoreAffordance(w,a,option)>before);
+  const heard=host.context(w,b).life.publicStatements[0];
+  assert.equal(heard.text,statement);
+  assert.equal(heard.actorId,a.id);
+  await host.turn(w,b,{action:'reflect',replyTo:heard.eventId,statement:'I disagree.'});
+  assert.equal(publicWorld(w).civilization.statements.at(-1).replyTo,heard.eventId);
+  assert.equal(host.context(w,a).life.myStatement.text,statement);
+  assert.equal(w.programmableAge,undefined);
+  assert.ok(verifyLedger(w));
+  w.civilization.teaching='A later interpretation';
+  introduceCivilization(w);
+  assert.equal(host.context(w,b).life.teaching,w.civilization.teaching);
+  a.alive=false;
+  assert.equal(await host.turn(w,a,{action:'reflect',statement:'invalid'}),false);
+  assert.equal(publicWorld(w).civilization.statements.length,2);
+});
+
+test('the worker delivers only intentional statements across the inference and storage boundaries',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const tasks=[],requests=[];
+  const opts={...env,PROGRAMMABLE_AGE:'true',AUTONOMOUS_WORKERS_AI:'false',
+    AI:{run:async(model,{messages})=>{
+      requests.push(JSON.parse(messages[1].content));
+      return {response:{action:'reflect',statement:'My days here belong to me.',focusAction:'OBSERVE'}};
+    }}};
+  const {instance}=await wake(storage,opts);
+  instance.ctx.waitUntil=p=>tasks.push(p);
+  instance.programmableHost=async()=>createProgrammableHost(null,{},'test');
+  const w=instance.world;
+  w.privateHumanIntents[w.citizens[0].id]={intent:'private direction'};
+  await instance.tick(30,360,{deferCheckpoint:true});
+  await Promise.all(tasks);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].life.population,100);
+  assert.doesNotMatch(JSON.stringify(requests),/private direction/);
+  assert.equal(publicWorld(w).civilization.statements.length,0);
+  await instance.processDevelopment();
+  const id=publicWorld(w).civilization.statements[0].eventId;
+  compactLedger(w,1);
+  await instance.persist({forceSeal:true});
+  const {instance:again}=await wake(storage,opts);
+  const out=publicWorld(again.world).civilization;
+  assert.equal(out.statements.length,1);
+  assert.equal(out.statements[0].eventId,id);
+  assert.equal(out.statements[0].text,'My days here belong to me.');
+  assert.doesNotMatch(JSON.stringify(out),/private direction/);
+});

@@ -74,3 +74,7 @@
 .age-delta code{overflow-wrap:anywhere;min-width:0}
 .age-delta span{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .age-delta b{color:#31562e}
+.civilization-record{padding:1rem 1.2rem;margin:.5rem 0 1rem;background:#7253230a;border-left:3px solid #806338;overflow-wrap:anywhere}
+.civilization-record h3{margin:.65rem 0;font:1.55rem Georgia,serif}
+.civilization-record p{margin:.4rem 0;max-width:68ch;line-height:1.5}
+.civilization-record small{display:block;color:#544326;margin-bottom:1.4rem}
