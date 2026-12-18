@@ -39,7 +39,10 @@ function preparePlannedAction(world,citizen,plan,action){
   if(action?.type!=='SLEEP')return action;
   if(!isSleepUnsafeTerrainKind(terrainAt(world,citizen.position.x,citizen.position.y).kind))return action;
   const dry=nearestDryLandPoint(world,citizen.position,10,{sleepSafe:true});
-  if(dist(citizen.position,dry)<=.1)return action;
+  if(dist(citizen.position,dry)<=.1){
+    // No safe endpoint nearby. Rest briefly, then reconsider local conditions.
+    return plan.actions[plan.cursor]={type:'REST',durationMinutes:10,purpose:'survival'};
+  }
   const escape={
     type:'MOVE',
     durationMinutes:Math.max(2,Math.ceil(dist(citizen.position,dry)*2)),
@@ -127,6 +130,16 @@ export function continuePlan(world,citizen,completedAction,at,outcome){
     plan.status='completed';
     delete plan.programRun;
     if(citizen.activeGoal)citizen.activeGoal.lastPlanCompletedWorldMinute=at;
+    citizen.cognition.pending=true;
+    return false;
+  }
+  // A flooded shore or an old zero-length escape must never recursively
+  // insert MOVE before SLEEP. Hand control back to the next decision.
+  if(plan.actions[plan.cursor].type==='SLEEP'&&completedAction.type==='MOVE'&&
+    completedAction.purpose==='survival'&&!completedAction.targetId&&
+    isSleepUnsafeTerrainKind(terrainAt(world,citizen.position.x,citizen.position.y).kind)){
+    plan.status='interrupted';
+    delete plan.programRun;
     citizen.cognition.pending=true;
     return false;
   }

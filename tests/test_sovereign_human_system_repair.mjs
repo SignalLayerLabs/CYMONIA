@@ -77,3 +77,32 @@ test('human restoration survives a real SQLite wake and a subsequent death stays
   assert.equal(again.world.citizens.find(c=>c.id===a.id).alive,false);
   assert.equal(again.world.citizens.filter(c=>c.externalId==='github:recovery').length,1);
 });
+
+test('blocked shore incident only restores documented recursive escapes, once across SQLite wakes',async t=>{
+  const {sqliteStorage,wake}=await import('./helpers/sovereign-sqlite.mjs');
+  const {SHORE_REPAIR_ID,applyShoreRepair}=await repairAPI();
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),w=instance.world;
+  const avatar=createHumanAvatar(w,{externalId:'github:987'});
+  const [other,unrelated,old]=w.citizens;
+  w.clock.worldMinute=1991834;
+  for(const c of [avatar,other,unrelated,old]){
+    Object.assign(c.body,{health:0,hydration:0,sleepPressure:100});
+    const move={type:'MOVE',purpose:'survival',targetPosition:c.position};
+    c.plans.push({id:'plan:'+c.id,cursor:2,status:'active',actions:[
+      move,move,c===unrelated?{type:'GATHER'}:move,{type:'SLEEP'}
+    ]});
+    killCitizen(w,c,'disease_or_biology',c===old?1991300:1991500);
+  }
+  assert.equal(applyShoreRepair(w,null),false);
+  const before=totalTrackedMass(w);
+  await instance.persist({forceSeal:true});
+  for(let i=0;i<2;i++){
+    const {instance:{world}}=await wake(storage,{SHORE_REPAIR_ID});
+    assert.deepEqual(world.citizens.filter(c=>!c.alive).map(c=>c.id),[unrelated.id,old.id]);
+    assert.equal(world.citizens.find(c=>c.id===avatar.id).externalId,avatar.externalId);
+    assert.equal(world.systemRepairs[SHORE_REPAIR_ID].populationRestored,2);
+    assert.ok(Math.abs(totalTrackedMass(world)-before)<1e-6);
+    assert.ok(verifyLedger(world));
+  }
+});
