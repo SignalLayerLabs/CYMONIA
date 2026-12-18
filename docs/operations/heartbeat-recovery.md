@@ -28,3 +28,22 @@ When a mature world falls more than one physics pulse behind, the runtime can ad
 `scripts/verify_autonomous_world.mjs` waits for a scheduler heartbeat and healthy lag, allowing Cloudflare's documented fifteen-minute cron propagation window. It then reads baseline health and state and makes no Observer requests for five minutes. This covers two normal checkpoint intervals in the mature world. The check requires at least 200 durable world minutes, fresh scheduler activity, lag below 120 world minutes and real changes in citizen state. CI runs this after deployment. For a longer production check, use `node scripts/verify_autonomous_world.mjs --quiet-ms 600000` with Observer tabs closed.
 
 References: [Durable Object limits](https://developers.cloudflare.com/durable-objects/platform/limits/) and [Cron Trigger propagation](https://developers.cloudflare.com/workers/configuration/cron-triggers/).
+
+## Detecting a stalled plan while the clock advances
+
+At minute 1,991,407, 52 residents had a survival move with zero travel distance.
+A structure blocked the nearest dry point. The movement engine projected the
+destination back into water and each completion inserted another escape before
+the same sleep. This grew the active plan and prevented new decisions.
+
+Check consecutive public saves for unchanged positions, repeated zero-distance
+survival moves, depleted hydration and rising sleep pressure. The shore search
+now checks occupancy at the bounded endpoint. A failed escape yields to a fresh
+decision. If the search finds no free land, the resident rests briefly.
+
+The one-time blocked-shore incident repair is restricted to the original world
+between minutes 1,991,407 and 1,994,000. It checks the saved plan for repeated
+escapes immediately before sleep and requires a death during the incident with
+critical thirst and exhaustion. The repair debits biomass, preserves identities
+and records previous death times in the population repair event. The saved
+repair ID prevents replay. Later deaths remain permanent.

@@ -1,6 +1,6 @@
 import {advanceEnvironment} from '../../world/environment.js';
 import {nextWorldBoundary} from '../../world/engine.js';
-import {applySystemRepair,applyHumanSystemRepair} from '../../world/system-repair.js';
+import {applySystemRepair,applyHumanSystemRepair,applyShoreRepair} from '../../world/system-repair.js';
 import {
   createSovereignGenesis,
   advanceWorldTo,
@@ -320,7 +320,8 @@ export class SovereignWorld {
         this.establishClockGuardBaseline();
         const populationRepaired=applySystemRepair(this.world,this.env.SYSTEM_REPAIR_ID);
         const humansRepaired=applyHumanSystemRepair(this.world,this.env.HUMAN_SYSTEM_REPAIR_ID);
-        const repaired=populationRepaired||humansRepaired;
+        const shoreRepaired=applyShoreRepair(this.world,this.env.SHORE_REPAIR_ID);
+        const repaired=populationRepaired||humansRepaired||shoreRepaired;
         if(repaired)this.registerCitizenEvidence();
         if(repaired||!this.lastPersistedGeneration||this.knowledgeArchive?.backingBytes)await this.persist({forceSeal:true});
       }

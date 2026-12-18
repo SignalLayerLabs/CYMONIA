@@ -203,7 +203,7 @@ function stepSegment(world,from,to,environmentStep){
         queueCognition(world,citizen,'physical_action_failed',.85,action.endsWorldMinute,event.id);
       }
     }
-    if(resolved&&citizen?.alive&&!continued){
+    if(resolved&&citizen?.alive&&!continued&&plan?.status!=='interrupted'){
       settleNeuralDecision(citizen,plan,true);
       recordProgramOutcome(world,citizen,plan,true);
       if(plan?.affordanceFamily){recordAffordanceOutcome(citizen,plan.affordanceFamily,{ok:true},action.endsWorldMinute);maybeLearnRoutineFromExperience(world,citizen,plan.affordanceFamily,action.endsWorldMinute);}

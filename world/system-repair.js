@@ -47,20 +47,44 @@ export function applyHumanSystemRepair(world,authorization){
     world.clock.worldMinute<PRE_FIX_DEATH_CUTOFF||world.systemRepairs?.[HUMAN_SYSTEM_REPAIR_ID])return false;
   const citizens=world.citizens.filter(c=>c.kind==='HUMAN_LINKED'&&!c.alive&&
     Number.isFinite(c.deathWorldMinute)&&c.deathWorldMinute<=PRE_FIX_DEATH_CUTOFF);
+  const message=`${citizens.length} abitanti collegati a GitHub reinseriti a causa di un bug di sistema. Identità e collegamenti GitHub preservati; decessi precedenti conservati nel registro dell’intervento.`;
+  return restoreIncidentCitizens(world,citizens,HUMAN_SYSTEM_REPAIR_ID,message);
+}
+
+export const SHORE_REPAIR_ID='2026-12-18-blocked-shore';
+
+// Only the documented incident in the existing world. Repeated survival
+// escapes directly before an unstarted sleep identify the recursive plan.
+export function applyShoreRepair(world,authorization){
+  const at=world.clock.worldMinute;
+  if(authorization!==SHORE_REPAIR_ID||world.worldId!=='sovereign-20260915'||
+    at<1991407||at>1994000||world.systemRepairs?.[SHORE_REPAIR_ID])return false;
+  const citizens=world.citizens.filter(c=>{
+    if(c.alive||!(c.deathWorldMinute>1991407&&c.deathWorldMinute<=at)||
+      c.body.health>0||c.body.hydration>=15||c.body.sleepPressure<95)return false;
+    const plan=c.plans?.at(-1);
+    if(!plan||plan.cursor<2||plan.actions[plan.cursor+1]?.type!=='SLEEP')return false;
+    return plan.actions.slice(plan.cursor-2,plan.cursor+1).every(a=>
+      a.type==='MOVE'&&a.purpose==='survival'&&!a.targetId);
+  });
+  const message=`${citizens.length} abitanti reinseriti a causa di un bug di sistema che impediva di raggiungere la riva e soddisfare i bisogni vitali. Identità e storico conservati.`;
+  return restoreIncidentCitizens(world,citizens,SHORE_REPAIR_ID,message);
+}
+
+function restoreIncidentCitizens(world,citizens,repairId,message){
   const massKg=citizens.reduce((sum,c)=>sum+c.body.massKg,0);
   const reservoirs=world.environment.naturalReservoirs;
   if(!(reservoirs?.biomassKg>=massKg))throw new Error('human_system_repair_insufficient_biomass');
   const at=world.clock.worldMinute;
-  const message=`${citizens.length} abitanti collegati a GitHub reinseriti a causa di un bug di sistema. Identità e collegamenti GitHub preservati; decessi precedenti conservati nel registro dell’intervento.`;
   const previousDeaths=citizens.map(c=>({citizenId:c.id,deathWorldMinute:c.deathWorldMinute}));
   const event=appendEvent(world,'SYSTEM_POPULATION_REPAIR','system',{
-    repairId:HUMAN_SYSTEM_REPAIR_ID,message,populationRestored:citizens.length,
+    repairId,message,populationRestored:citizens.length,
     citizenIds:citizens.map(c=>c.id),previousDeaths,massKg,
     materialSource:'naturalReservoirs.biomassKg',reason:'system_bug',
   },[],at);
   reservoirs.biomassKg-=massKg;
   for(const c of citizens){
-    c.systemRecovery={repairId:HUMAN_SYSTEM_REPAIR_ID,eventId:event.id,worldMinute:at,previousDeathWorldMinute:c.deathWorldMinute};
+    c.systemRecovery={repairId,eventId:event.id,worldMinute:at,previousDeathWorldMinute:c.deathWorldMinute};
     c.alive=true;c.deathWorldMinute=null;c.currentActionId=null;c.activeGoal=null;
     c.body={...c.body,alive:true,health:100,hydration:95,calories:95,sleepPressure:10,
       temperatureC:36.6,injuries:[],diseases:[],pregnancy:null,exposure:null};
@@ -70,6 +94,6 @@ export function applyHumanSystemRepair(world,authorization){
     queueCognition(world,c,'arrival',.6,at,event.id);
   }
   world.systemRepairs??={};
-  world.systemRepairs[HUMAN_SYSTEM_REPAIR_ID]={eventId:event.id,worldMinute:at,message,populationRestored:citizens.length,previousDeaths};
+  world.systemRepairs[repairId]={eventId:event.id,worldMinute:at,message,populationRestored:citizens.length,previousDeaths};
   return true;
 }

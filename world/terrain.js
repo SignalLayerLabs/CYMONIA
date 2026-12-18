@@ -85,11 +85,15 @@ export function nearestDryLandPoint(world,start,maxRadius=10,{sleepSafe=true}={}
   const ok=(kind)=>sleepSafe?!isSleepUnsafeTerrainKind(kind):!isWaterTerrainKind(kind);
   const base=terrainAt(world,origin.x,origin.y).kind;
   if(ok(base))return origin;
+  // A blocked destination gets projected back towards the actor by movement.
+  // Test the actual bounded endpoint and keep looking for an open shore.
+  const shelters=temporaryShelters(world);
   for(let radius=.5;radius<=maxRadius;radius+=.5){
     for(let step=0;step<32;step++){
       const angle=step/32*Math.PI*2;
-      const point={x:origin.x+Math.cos(angle)*radius,y:origin.y+Math.sin(angle)*radius};
-      if(ok(terrainAt(world,point.x,point.y).kind))return point;
+      const x=clamp(origin.x+Math.cos(angle)*radius,1,99);
+      const y=clamp(origin.y+Math.sin(angle)*radius,1,99);
+      if(ok(terrainAt(world,x,y).kind)&&!structureOccupancyAt(world,x,y,{shelters}))return {x,y};
     }
   }
   return origin;
