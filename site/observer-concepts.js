@@ -71,6 +71,8 @@ export function observerConceptView(world,citizen,entry={}){
   const entityId=provenanceEntityId(entry);
   const entity=findEntity(world,entityId);
   let label=entityLabel(entity)||evidenceLabel(entry);
+  if(canonicalId==='life:embodied')label='My life in CYMONIA';
+  if(canonicalId==='life:civilization')label='Our shared civilization';
   if(!label&&canonicalId.startsWith('kstruct:'))label='Observed structure';
   if(!label&&token)label=`Shared concept “${token}”`;
   if(!label)label='Unknown observed concept';

@@ -432,7 +432,10 @@ function scoringContext(world,citizen,at){
   const state=ensureCognitionState(citizen,at);
   const persistent=activeStrategy(citizen,at,world);
   const legacy=citizen.activeGoal?.kind==='strategy-v1'||citizen.activeGoal?.source==='personal-procedure'?null:citizen.activeGoal;
-  return {state,persistent,desired:new Set(persistent?.actionBias||legacy?.actionTypes||[]),activation:neuralScratch()};
+  const desired=new Set(persistent?.actionBias||legacy?.actionTypes||[]);
+  const focus=citizen.cognition.life?.focusAction;
+  if(focus)desired.add(focus);
+  return {state,persistent,desired,activation:neuralScratch()};
 }
 
 function scoreCandidate(citizen,candidate,at,{state,persistent,desired,activation}){

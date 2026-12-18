@@ -1,3 +1,4 @@
+import {lifeContext,expressPerspective} from '../../world/civilization.js';
 import {executeGuest,guestPath} from './guest-javascript.js';
 import {hash32} from '../../world/rng.js';
 import {renewNaturalResources} from '../../world/environment.js';
@@ -153,6 +154,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     const facts=(actor.plans||[]).slice(-5).map(plan=>({status:plan.status,activity:plan.affordanceFamily,
       actions:plan.actions?.slice(-5).map(action=>action.type)}));
     return {
+      life:lifeContext(world,actor),
       actor:{id:actor.id,index,
         developmentNotes:typeof actor.cognition?.developmentNotes==='string'?actor.cognition.developmentNotes.slice(0,1200):undefined,
         body:{hydration:actor.body.hydration,calories:actor.body.calories,health:actor.body.health},
@@ -197,7 +199,8 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
       world.runtime.developmentAttempts=world.runtime.developmentAttempts.filter(
         item=>item.actorId!==actor.id&&living.has(item.actorId));
     }
-    if(decision.action==='pass')return false;
+    const expressed=expressPerspective(world,actor,decision);
+    if(decision.action==='pass'||decision.action==='reflect')return expressed;
     const retry=feedback=>{
       world.runtime??={};
       (world.runtime.developmentAttempts??=[]).push({
@@ -205,7 +208,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
         path:typeof decision.path==='string'?decision.path.slice(0,160):null,
         goal:typeof decision.goal==='string'?decision.goal.slice(0,220):null,
       });
-      return false;
+      return expressed;
     };
     if(!world.programmableAge){
       if(decision.action!=='read')return retry('To begin, choose read with a path from sourceTree and your own goal, or pass.');

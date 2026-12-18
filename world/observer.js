@@ -81,6 +81,8 @@ export function classifyHistory(world){
   for(const e of world.ledger||[]){
     let label=null,category='event';
     if(e.type==='WORLD_GENESIS'){label='Genesis: the first 100 inhabitants awaken';category='genesis';}
+    else if(e.type==='CIVILIZATION_TEACHING'){label='Residents receive a teaching about life in CYMONIA';category='knowledge';}
+    else if(e.type==='CIVILIZATION_STATEMENT'){label='A resident publishes a reflection';category='society';}
     else if(e.type==='SYSTEM_POPULATION_REPAIR'){label=e.payload.message;category='system';}
     else if(e.type==='BIRTH'){label='A new life begins';category='life';}
     else if(e.type==='DEATH'){label='A Citizen dies';category='life';}
@@ -114,6 +116,11 @@ export function classifyHistory(world){
       id:repair.eventId,worldMinute:repair.worldMinute,actorId:'system',payload:repair
     },repair.message,'system'));
   }
+  const account=world.runtime?.lifeArchive;
+  if(account&&!entries.some(e=>e.eventId===account.eventId))entries.push(baseEntry(world,{
+    id:account.eventId,worldMinute:account.worldMinute,actorId:'world',
+    payload:{recipients:account.recipients,teaching:account.teaching}
+  },'Residents receive a teaching about life in CYMONIA','knowledge'));
   const discovery=world.programmableAge?.discovered;
   if(discovery&&!entries.some(entry=>entry.eventId===discovery.eventId)){
     entries.push(baseEntry(world,{id:discovery.eventId,worldMinute:discovery.worldMinute,actorId:discovery.actorId,

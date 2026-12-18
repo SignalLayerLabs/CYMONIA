@@ -1,3 +1,4 @@
+import {rememberAction,publicCivilization} from './civilization.js';
 import {withDecisionObjects} from './decision-objects.js';
 import {compactOperationalState} from './operational-state.js';
 import {activeKnowledgeCount,recentKnowledge,knowledgeStorage,knowledgeSnapshotValue} from './knowledge-storage.js';
@@ -34,7 +35,11 @@ import {hasPhysicalPayload,physicalActionView} from './physical-actions.js';
 import {knownProcedure,rememberProcedure,recordProcedureOutcome,learnProcedure,teachProcedure,modifyProcedure,decayProcedureKnowledge,procedureSummary} from './procedures.js';
 
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
-function perceiveLocal(world,citizen,at,positions,shelters){const position=positions.get(citizen.id);const discoveries=[...perceiveResources(world,citizen,at,null,position),...perceiveStructures(world,citizen,at,null,position,shelters)];perceiveObjects(world,citizen,at,null,position,{passive:true});if(discoveries.length)queueCognition(world,citizen,'discovery',.65,at,discoveries[0]);for(const other of world.citizens){if(other.id===citizen.id||!other.alive)continue;const otherPosition=positions.get(other.id);if(dist(position,otherPosition)>8)continue;recordSpatialObservation(citizen,other.id,otherPosition,at,'citizen');if(!knowsEntity(citizen,other.id)){citizen.knownEntityIds.push(other.id);queueCognition(world,citizen,'encounter',.5,at,other.id);recordMemory(citizen,{kind:'episodic',content:{encounter:other.id},source:{kind:'observation'},confidence:.9,salience:.45,worldMinute:at});}}}
+function perceiveLocal(world,citizen,at,positions,shelters){const position=positions.get(citizen.id);const discoveries=[...perceiveResources(world,citizen,at,null,position),...perceiveStructures(world,citizen,at,null,position,shelters)];perceiveObjects(world,citizen,at,null,position,{passive:true});if(discoveries.length)queueCognition(world,citizen,'discovery',.65,at,discoveries[0]);for(const other of world.citizens){if(other.id===citizen.id||!other.alive)continue;const otherPosition=positions.get(other.id);if(dist(position,otherPosition)>8)continue;
+  const life=citizen.cognition?.life;
+  if(life&&typeof life==='object'&&life.latestEncounter?.minute!==at)
+    life.latestEncounter={otherId:other.id,minute:at};
+  recordSpatialObservation(citizen,other.id,otherPosition,at,'citizen');if(!knowsEntity(citizen,other.id)){citizen.knownEntityIds.push(other.id);queueCognition(world,citizen,'encounter',.5,at,other.id);recordMemory(citizen,{kind:'episodic',content:{encounter:other.id},source:{kind:'observation'},confidence:.9,salience:.45,worldMinute:at});}}}
 function runReflex(world,citizen,at){
   if(!citizen.alive||citizen.currentActionId)return;
   let proposal;
@@ -203,6 +208,7 @@ function stepSegment(world,from,to,environmentStep){
         queueCognition(world,citizen,'physical_action_failed',.85,action.endsWorldMinute,event.id);
       }
     }
+    if(citizen?.alive)rememberAction(citizen,action,resolved);
     if(resolved&&citizen?.alive&&!continued&&plan?.status!=='interrupted'){
       settleNeuralDecision(citizen,plan,true);
       recordProgramOutcome(world,citizen,plan,true);
@@ -289,6 +295,7 @@ function publicCitizenBoundedViews(citizen){
 function publicCitizen(world,c,at){
   const action=activeAction(world,c),procedures=procedureSummary(world,c);
   return {
+    ...(Number.isSafeInteger(c.cognition?.life?.since)?{lifeSince:c.cognition.life.since}:{}),
     id:c.id,kind:c.kind,selfName:c.selfName,observerDisplayName:c.kind==='HUMAN_LINKED'?c.observerDisplayName:null,
     alive:c.alive,birthWorldMinute:c.birthWorldMinute,deathWorldMinute:c.deathWorldMinute,
     position:action?positionAt(c,action,at):c.position,
@@ -352,6 +359,7 @@ export function publicWorld(world,nowMs=Date.now(),{collect=Array.from}={}){
     livingWorld:publicLivingWorld(world,at),
     history:classifyHistory(world).entries.slice(0,200),
     ...(dialogue?{dialogue}:{}),
+    ...(world.runtime?.lifeArchive?{civilization:publicCivilization(world)}:{}),
     ...(programmableAge?{programmableAge}:{}),
     ...(presentation?{presentation}:{}),
     recentLedger:world.ledger.slice(-80).filter(e=>['PHYSICAL_IMPACT','STRUCTURE_DAMAGED','STRUCTURE_FRACTURED','ENTITY_DAMAGED','ENTITY_DESTROYED','RESOURCE_PATCH_DAMAGED','REPAIR_COMPLETED','GRIEVANCE_CREATED','PROGRAM_CREATED','PROGRAM_TRIGGERED','DEVICE_INVENTED','DEVICE_REPROGRAMMED','DEVICE_PROGRAM_FAILED','PHYSICAL_OPERATIONS_EXECUTED','PROCEDURE_DISCOVERED','PROCEDURE_MODIFIED','PROCEDURE_TRANSMITTED','PROCEDURE_LOST'].includes(e.type)).map(e=>({id:e.id,type:e.type,worldMinute:e.worldMinute,actorId:e.actorId,payload:publicEventPayload(e),causes:e.causes})),

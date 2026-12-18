@@ -378,6 +378,18 @@ try {
   assert.match(await page.locator('#programmableSummary').innerText(),/Current public values/);
   assert.match(await page.locator('#programmableSummary').innerText(),/18\.75/);
 
+  liveWorld.civilization={eventId:'lesson',worldMinute:20,recipients:2,livingRecipients:2,
+    teaching:'A shared teaching',currentTeaching:'A shared teaching',
+    statements:[{eventId:'v1',actorId:recoveredId,text:'<script>test</script>',worldMinute:22}]};
+  await page.goto(`${url}/?view=civilization`,{waitUntil:'domcontentloaded'});
+  await page.locator('.civilization-record').waitFor();
+  assert.equal(await page.locator('#historyCategory').inputValue(),'civilization');
+  assert.match(await page.locator('#historyTimeline').innerText(),/A shared teaching/);
+  assert.match(await page.locator('#historyTimeline .dialogue-line').innerText(),/<script>test/);
+  assert.equal(await page.locator('#historyTimeline script').count(),0);
+  await page.locator('#historySearch').fill('absent text');
+  assert.match(await page.locator('#historyTimeline').innerText(),/No matching statements/);
+
   await page.route('**/api/v2/state',route=>route.fulfill({status:503,body:'World unavailable'}));
   await page.goto(`${url}/?view=conversations`,{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>document.querySelector('.truth-badge')?.dataset.mode==='REPLAY');

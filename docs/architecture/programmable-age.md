@@ -85,3 +85,29 @@ Each author receives a bounded record of their last execution alongside the
 current environment and resource projection. Other inhabitants receive
 measured results with shared code. Resource deposit types are public labels
 and can be sampled as strings. Arbitrary string fields remain unsampled.
+
+## Life in CYMONIA
+
+With `CIVILIZATION_AWARENESS` enabled, the canonical worker delivers a shared
+teaching on the first live tick. Each living resident learns two concepts
+about embodied life and membership of a civilization. New arrivals receive
+the teaching on a subsequent tick. The original delivery receipt records
+the text, minute and initial recipient count. The current teaching lives in
+`world.civilization.teaching` and remains editable. Personal recollections
+live in `citizens[i].cognition.life`.
+
+Strategic and software decisions receive a time comparison, the resident's
+health then and now, recent experience, a population count, and a small
+window of public statements. A resident may choose a new interpretation,
+a reply, a practical priority or silence. The optional `focusAction` uses
+the existing action preference score. Setting it to null clears the choice.
+No specific purpose is assigned by the teaching.
+
+A development decision can contain a public `statement` and optional
+`replyTo`. A standalone statement uses `action: "reflect"`. Only explicit
+publications enter the board, attributed by the writer to the acting
+resident. The last 48 statements and original teaching receipt survive
+ledger compaction. The author also retains their last expressed view.
+Open `?view=civilization` or select **Life in CYMONIA** in the Chronicle.
+The teaching is shown separately from authored words. These records
+describe a simulated self-model and do not establish subjective experience.
