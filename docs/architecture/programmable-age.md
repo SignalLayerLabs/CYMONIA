@@ -52,6 +52,14 @@ After discovery, an action with `action: "run"` or `action: "publish"` can inclu
 
 A run returns `{baseline:true,edits}` and applies a single transaction without replacing the installed kernel. The `execute` action reruns a saved module. Publishing trials and installs a continuing kernel with the full frame interface. Failed drafts stay open for repair. The Observer shows the author, goal and revision with a link to the executed source. Up to eight input paths are sampled for each frame. Receipts record numerical or boolean changes, presence, type and array length, without copying private records or arbitrary text. These are measurements at execution time. Later physics and other authors may change the same fields.
 
+### Writable JavaScript view
+
+Function bodies run through the editable guest module `/source/world/live-draft.js`. Ordinary JavaScript assignments on `world` and `self` generate transaction entries inside QuickJS. The execution host checks the entire transaction before applying it. A failure leaves prior world values intact. The optional console buffers short diagnostics for author feedback inside the guest.
+
+Each invocation refreshes a partial view with the author's numeric body, psychology, position and skill fields, numeric environment fields and the first twelve resource deposits. The author is available at `world.citizens[index]`. Other indices are unloaded. Use reads and views to access additional state and explicit edits for paths outside the projection. The length of a projected array does not measure total population or resources.
+
+The editor suggests code from previous executions with observed changes. Failed attempts stay available in the workspace and the author's feedback. No host properties or network bindings are added to QuickJS.
+
 ### Inference and accounting
 
 Model requests run while the simulation and its checkpoints continue. The neuron governor charges an estimate when a request starts and reconciles the reported usage when its response is consumed. The configuration switch is `PROGRAMMABLE_AGE`.

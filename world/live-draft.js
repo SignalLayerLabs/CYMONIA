@@ -1,0 +1,42 @@
+// Runs exclusively inside the guest VM. This module is itself an editable
+// part of the world. The host validates every returned transaction.
+export function withWorld(input,develop){
+  const {local,index}=input;
+  const edits=[];
+  const proxies=new WeakMap();
+  function track(target,path){
+    if(!target||typeof target!=='object')return target;
+    if(proxies.has(target))return proxies.get(target);
+    const child=key=>[...path,Array.isArray(target)&&/^\d+$/.test(key)?Number(key):key];
+    const proxy=new Proxy(target,{
+      get(obj,key){
+        if(typeof key!=='string'||!Object.hasOwn(obj,key))return obj[key];
+        return track(obj[key],child(key));
+      },
+      set(obj,key,value){
+        if(typeof key!=='string')throw new Error('Use string keys for world records');
+        if(!Object.is(obj[key],value))edits.push({path:child(key),value:structuredClone(value)});
+        obj[key]=value;
+        return true;
+      },
+      deleteProperty(obj,key){
+        if(Object.hasOwn(obj,key))edits.push({path:child(key),remove:true});
+        return delete obj[key];
+      }
+    });
+    proxies.set(target,proxy);
+    return proxy;
+  }
+  const world=track(local,[]);
+  const logs=[];
+  const log=(...args)=>{
+    if(logs.length<4)logs.push(args.map(v=>String(v).slice(0,100)).join(' ').slice(0,160));
+  };
+  const result=develop({...input,world,self:world.citizens[index],console:{log,info:log,warn:log,error:log}});
+
+  if(result?.edits!==undefined&&!Array.isArray(result.edits))throw new Error('Expected an array of edits');
+  const combined=[...edits,...(result?.edits??[])];
+  if(!combined.length&&result?.edits===undefined&&result?.time===undefined&&result?.software===undefined&&result?.realm===undefined)
+    throw new Error('No writes detected. Assign to world or self, or return {baseline, edits}. '+logs.join(' '));
+  return {baseline:true,...result,edits:combined,diagnostic:logs.join(' ')};
+}
