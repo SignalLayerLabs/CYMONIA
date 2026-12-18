@@ -271,7 +271,7 @@ function compactEntityList(archive,values){
       throw new Error('known_entity_list_requires_contiguous_membership');
     },
   });
-  columnStorage.set(list,{read,revision:0,park:restore=>column.park(restore),batch:(start,end)=>{
+  columnStorage.set(list,{read,revision:0,releaseMembership:()=>{membership=null;},park:restore=>column.park(restore),batch:(start,end)=>{
     const result=new Array(end-start);
     for(let i=start;i<end;i++)result[i-start]=read(i);
     return result;
@@ -646,6 +646,9 @@ export class KnowledgeArchive {
       this.entityMatchCache.clear();this.entityMatchIndices=0;
       for(const store of this.stores){
         store.conceptMembership=null;
+        // A separate bitset backs the known-entity array. Its canonical
+        // codes survive a save and rebuild the lookup on the next query.
+        columnStorage.get(store.baseKnown)?.releaseMembership?.();
         store.views.clear();
         store.entityCache.clear();store.entityCacheIndices=0;
       }
@@ -895,7 +898,9 @@ class ArchivedKnowledge {
       const ends=directory?.incremental&&this.base?null:this.archive.pageEnds(id);
       pages.push({id,binId:p.binId,offset:p.offset,length:p.length,rawBytes:p.rawBytes,checksum:p.checksum,
         ...(ends?{ends:checkpointColumn(ends.length,i=>ends[i])}:{records:this.archive.pageCounts.get(id)}),endsChecksum:p.endsChecksum,
-        activeBits:checkpointColumn(p.activeBits.length,i=>p.activeBits[i])});
+        // Typical masks fit a single small JSON record. Avoid a generator
+        // and several captured closures per page in large archives.
+        activeBits:p.activeBits.length<=32?Array.from(p.activeBits):checkpointColumn(p.activeBits.length,i=>p.activeBits[i])});
       directory?.pages.add(id);
     }
     if(directory?.incremental&&this.base){

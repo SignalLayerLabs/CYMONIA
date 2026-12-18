@@ -25,3 +25,17 @@ test('dead Citizens cannot start actions',()=>{
   killCitizen(w,c,'test');
   assert.throws(()=>startAction(w,c,{type:'MOVE',durationMinutes:1,targetPosition:{x:1,y:1}},0),/citizen_dead/);
 });
+
+test('dense planning shares boundaries without shortening work or changing direct actions',()=>{
+  const w=createSovereignGenesis({realEpochMs:0});
+  while(w.objects.length<8192)w.objects.push({quantity:0});
+  const [a,b,c,d]=w.citizens;
+  const spec={type:'REST',planId:'p',durationMinutes:6};
+  const first=startAction(w,a,spec,1);
+  assert.equal(first.endsWorldMinute,10);
+  assert.equal(startAction(w,b,{...spec,durationMinutes:9},1).endsWorldMinute,10);
+  assert.equal(startAction(w,c,{...spec,planId:null},1).endsWorldMinute,7);
+  w.actionQuantumMinutes=1;
+  assert.equal(startAction(w,d,spec,1).endsWorldMinute,7);
+  assert.equal(first.endsWorldMinute,10);
+});

@@ -56,13 +56,38 @@ export function normalizeWorldReads(requests=[]){
     const path=pathOf(request?.path,{allowRoot:true}),start=request.start??0,limit=request.limit??MAX_ENTRIES;
     if(!Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(limit)||limit<1||limit>MAX_ENTRIES)
       throw new Error('Invalid world read window');
-    return {path,start,limit};
+    return request.copy===true?{path,start,limit,copy:true}:{path,start,limit};
   });
 }
 
 export function readWorldPages(world,requests){
-  return requests.map(({path,start,limit})=>{
+  // Native functions often need an entire small record. Bound traversal
+  // before serializing, including for virtualized knowledge arrays. Never
+  // return a partial record that an author could mistake for a complete one.
+  let nodes=4096,units=65536;
+  function clone(value,depth=0){
+    const fail=()=>{throw new Error('Choose a smaller record to copy or use paged reads');};
+    if(depth>MAX_DEPTH||--nodes<0)fail();
+    if(typeof value==='string')units-=value.length;
+    if(units<0)fail();
+    if(!container(value))return value;
+    if(Array.isArray(value)){
+      if(value.length>nodes)fail();
+      const items=[];
+      for(let i=0;i<value.length;i++)items.push(clone(value[i],depth+1));
+      return items;
+    }
+    const result={};
+    for(const key in value){
+      if(!own(value,key)||PRIVATE_KEYS.has(key)||(value===world&&HOST_FIELDS.has(key)))continue;
+      units-=key.length;
+      result[key]=clone(value[key],depth+1);
+    }
+    return result;
+  }
+  return requests.map(({path,start,limit,copy})=>{
     const value=at(world,path),item=descriptor(value);
+    if(copy)return {path,...item,value:clone(value)};
     if(item.kind==='string')return {path,start,...item,value:value.slice(start,start+limit*80)};
     if(!container(value))return {path,start,...item};
     const entries=[];

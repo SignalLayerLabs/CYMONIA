@@ -88,3 +88,14 @@ test('a compressed production-size checkpoint bounds each new SQLite staging bat
   const {instance:restored}=await wake(storage);
   assert.equal(restored.world.runtime.batchProbe,instance.world.runtime.batchProbe);
 });
+
+test('large resident archives stage one binary part and budget each charge',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage);
+  instance.lastSnapshotChunkCount=5;
+  const before=instance.checkpointIntervalWorldMinutes();
+  instance.knowledgeArchive={pages:{size:19810}};
+  assert.equal(instance.snapshotPartsPerTransaction(),1);
+  const cadence=instance.checkpointIntervalWorldMinutes();
+  assert.ok(cadence>=before&&cadence<120);
+});

@@ -20,6 +20,19 @@ function feedback(project,value){
   project.feedback=String(value).slice(0,FEEDBACK_LIMIT);
 }
 
+function inspection(world,reads){
+  const views=readWorldPages(world,reads);
+  if(JSON.stringify(views).length>4096)throw new Error('Narrow the inspection using start and limit');
+  return views;
+}
+
+function researchContext(world,project){
+  if(!project.inspection)return {};
+  // The chosen page can grow or disappear after a deployment.
+  try{return {views:inspection(world,project.inspection)};}
+  catch{return {inspectionError:'Inspection unavailable. Choose a smaller or different window.'};}
+}
+
 function worldInput(world,from,to,reads,sourceFiles,sourceReads=[]){
   const time=world.programmableAge.time;
   const minute=time?time.minute+(from-time.anchor)*time.rate:from;
@@ -70,17 +83,27 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     const facts=(actor.plans||[]).slice(-5).map(plan=>({status:plan.status,activity:plan.affordanceFamily,
       actions:plan.actions?.map(action=>action.type)}));
     return {
-      actor:{id:actor.id,body:{hydration:actor.body.hydration,calories:actor.body.calories,health:actor.body.health},
+      actor:{id:actor.id,index:world.citizens.indexOf(actor),
+        developmentNotes:typeof actor.cognition?.developmentNotes==='string'?actor.cognition.developmentNotes.slice(0,1200):undefined,
+        body:{hydration:actor.body.hydration,calories:actor.body.calories,health:actor.body.health},
         position:actor.position,curiosity:actor.psychology.curiosity,recentWork:facts},
       conditions:{temperature:world.environment.temperatureC,precipitation:world.environment.precipitation},
       revision:age?.revision??0,sourceRevision,minute:world.clock.worldMinute,
       discovered:Boolean(age),
       ...(lastAttempt?{lastAttempt}:{}),
-      project:project?{goal:project.goal,feedback:project.feedback,files:project.opened.map(({path,start})=>{
+      project:project?{goal:project.goal,feedback:project.feedback,
+        ...researchContext(world,project),files:project.opened.map(({path,start,column=0})=>{
         const lines=worldFile(age,sourceFiles,path)?.split('\n')||[];
-        return {path,start,lineCount:lines.length,text:lines.slice(start-1,start+17).join('\n').slice(0,3000)};
+        const text=lines.slice(start-1,start+17).join('\n').slice(column,column+3000);
+        const endLine=start+text.split('\n').length-1;
+        const endColumn=text.includes('\n')?text.length-1-text.lastIndexOf('\n'):column+text.length;
+        const next=endColumn<lines[endLine-1]?.length?{start:endLine,column:endColumn}:
+          endLine<lines.length?{start:endLine+1,column:0}:null;
+        return {path,start,column,lineCount:lines.length,text,next};
       })}:null,
       installation:age?.installation?{path:age.installation.path,revision:age.installation.revision,
+        applied:age.installation.applied,
+        changes:(age.installation.lastChanges??age.installation.changes??[]).slice(0,12).map(path=>path.slice(0,160)),
         scope:age.installation.scope||'environment',fault:age.installation.fault||null}:null,
       projects:Object.values(age?.projects||{}).slice(-8).map(({actorId,goal})=>({actorId,goal})),
       workspace:Object.keys(age?.files||{}).filter(path=>age.files[path]!==null),
@@ -122,13 +145,34 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     let path;
     try{
       switch(decision.action){
+        case 'inspect': {
+          const reads=normalizeWorldReads(decision.reads??[{path:[]}]);
+          // Keep the request, never copies of mutable world data. Refresh on
+          // the next development turn through the same guest privacy filter.
+          inspection(world,reads);
+          project.inspection=reads;
+          feedback(project,'World inspection available in project.views');
+          recordDevelopment(world,actor,'SOFTWARE_WORLD_INSPECTED',{paths:reads.map(item=>item.path)});
+          break;
+        }
         case 'read': {
           path=guestPath(decision.path);
-          if(typeof worldFile(age,sourceFiles,path)!=='string')throw new Error('World file does not exist');
-          const start=Number.isSafeInteger(decision.start)?Math.max(1,decision.start):1;
-          project.opened=[...project.opened.filter(item=>item.path!==path),{path,start}].slice(-2);
+          const source=worldFile(age,sourceFiles,path);
+          if(typeof source!=='string')throw new Error('World file does not exist');
+          const lines=source.split('\n');
+          let start=Number.isSafeInteger(decision.start)?Math.max(1,decision.start):1;
+          let column=decision.column??0;
+          if(typeof decision.find==='string'&&decision.find){
+            const line=lines.findIndex((text,i)=>i>=start-1&&text.includes(decision.find));
+            if(line===-1)throw new Error('Text not found in this module');
+            start=line+1;
+            column=Math.max(0,lines[line].indexOf(decision.find)-160);
+          }
+          if(!Number.isSafeInteger(column)||column<0||start>lines.length||column>lines[start-1].length)
+            throw new Error('Source position outside the file');
+          project.opened=[...project.opened.filter(item=>item.path!==path),{path,start,column}].slice(-2);
           feedback(project,`Opened ${path} at line ${start}`);
-          recordDevelopment(world,actor,'SOFTWARE_SOURCE_READ',{path,start});
+          recordDevelopment(world,actor,'SOFTWARE_SOURCE_READ',{path,start,column});
           break;
         }
         case 'edit': {
@@ -169,13 +213,22 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
         case 'tool': {
           path=guestPath(decision.path);
           if(decision.revision!==age.revision||!age.files[path])throw new Error('Choose a tool at the current revision');
-          const result=await run(world,path,'develop',{input:decision.input??null,files:Object.fromEntries(
-            Object.entries(age.files).map(([name,hash])=>[name,age.sources[hash]])),
+          const now=world.clock.worldMinute;
+          const frame=worldInput(world,now,now,normalizeWorldReads(decision.reads),
+            sourceFiles,normalizeSourceReads(decision.sourceReads));
+          const result=await run(world,path,'develop',{...frame,input:decision.input??null,files:Object.fromEntries(
+            Object.entries(age.files).map(([name,hash])=>[name,hash===null?null:age.sources[hash]])),
           },age.files);
-          if(!Array.isArray(result?.edits)||!result.edits.length)throw new Error('Tool must return a non-empty edits array');
-          const version=await writeWorldFiles(world,actor,decision.revision,result.edits,path,sourceFiles);
-          feedback(project,`Tool wrote workspace revision ${version.revision}`);
-          recordDevelopment(world,actor,'SOFTWARE_TOOL_EXECUTED',{path,revision:version.revision});
+          if(decision.revision!==age.revision)throw new Error('Workspace changed during tool execution');
+          const report=typeof result?.report==='string'?result.report.trim():'';
+          const writes=Array.isArray(result?.edits)&&result.edits.length>0;
+          if(!writes&&(!report||result?.install||result?.edits!==undefined))
+            throw new Error('Return a report string or non-empty file edits');
+          if(writes)await writeWorldFiles(world,actor,decision.revision,result.edits,path,sourceFiles);
+          feedback(project,report||`Tool wrote workspace revision ${age.revision}`);
+          recordDevelopment(world,actor,'SOFTWARE_TOOL_EXECUTED',{path,revision:age.revision});
+          if(result.install)return turn(world,actor,{action:'install',scope:'world',revision:age.revision,
+            path:result.install.path,reads:result.install.reads,sourceReads:result.install.sourceReads});
           break;
         }
         case 'remove': {
@@ -234,6 +287,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
   function recordExecution(world,installation,from,to,changed){
     const first=installation.applied++===0;
     installation.lastExecutionWorldMinute=to;
+    if(installation.scope==='world')installation.lastChanges=changed;
     if(!first)return;
     installation.changes=changed;
     const release=world.programmableAge.releases?.find(item=>item.eventId===installation.releaseId);

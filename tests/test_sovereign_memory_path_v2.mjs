@@ -232,3 +232,13 @@ test('highly compressible checkpoints yield before final publication output',asy
   assert.ok(progressBeforeOutput>0,'cooperative progress must depend on input work rather than gzip output size');
   assert.deepEqual(await decodeWorldSnapshot(parts.join('')),world);
 });
+
+test('mature episodic windows keep the complete cognition input and leave learned evidence intact',()=>{
+  const knowledge=Array.from({length:4096},(_,i)=>({concept:'learned:'+i}));
+  const citizen={id:'mature',knowledge,memories:[]};
+  for(let minute=0;minute<128;minute++)recordMemory(citizen,{content:{minute},source:{kind:'observation'},worldMinute:minute});
+  assert.equal(citizen.memories.length,32);
+  assert.deepEqual(citizen.memories.slice(-12).map(m=>m.content.minute),Array.from({length:12},(_,i)=>116+i));
+  assert.equal(citizen.knowledge.length,4096);
+  assert.equal(citizen.knowledge[0].concept,'learned:0');
+});

@@ -249,3 +249,19 @@ test('cold recovery releases duplicate page concepts and still validates exporte
   const exported=await saved.decodeWorldSnapshot(encoded.parts);
   assert.deepEqual(exported.citizens[0].knowledge,expected);
 });
+
+test('checkpoint cache release preserves compact membership before and after new observations',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),c=instance.world.citizens[0];
+  const {remembersEntity}=await import('../world/epistemics.js');
+  c.knownEntityIds=Array.from({length:5000},(_,i)=>'known:'+i);
+  c.knowledge=Array.from({length:5000},(_,i)=>({concept:'learned:'+i,active:true,provenance:[]}));
+  instance.registerCitizenEvidence();
+  await instance.persist({forceSeal:true});
+  assert.equal(remembersEntity(c,'known:4555'),true);
+  instance.knowledgeArchive.releaseReadCaches({dropLookupIndexes:true});
+  c.knownEntityIds.push('added');
+  assert.equal(remembersEntity(c,'known:4555'),true);
+  assert.equal(remembersEntity(c,'added'),true);
+  assert.equal(remembersEntity(c,'absent'),false);
+});

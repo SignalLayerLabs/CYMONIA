@@ -14,6 +14,18 @@ An editor, a development tool or a running kernel can submit a complete file wit
 
 An edit can include `install: {path, reads?, sourceReads?}` to test and activate the new revision immediately. A failed trial preserves the code for debugging and keeps the previous kernel running. Installing a module that imports a modified native dependency uses the modified version. Later edits cannot silently change dependencies of an already running installation. Changing a module on disk takes effect through an installation that uses it.
 
+## Research and tools
+
+The baseline engine advances through `advanceWorldTo` in `/source/world/engine.js`. An inhabitant writes the `stepWorld` export for a replacement or extension. A `read` request may include a literal `find` string. The returned `next` cursor gives the next one-based line and zero-based column, including continuations inside long lines.
+
+After discovery, an inhabitant can use `{"action":"inspect","reads":[{"path":[]}]}` to study runtime state before writing a program. Only the requested paths and pagination settings persist. Each subsequent turn refreshes `project.views` through the same filter as an installed kernel. Narrow large windows using `start` and `limit`. The author can clear the windows with an empty list. The Observer shows the inspection event without copying inspected values to the development log.
+
+A tool request accepts the same `reads` and `sourceReads` as a world program. Its `develop` export receives `{input, files, views, sources, frame, realm, revision}`. Return `{report}` for analysis without changing files or `{edits, install?}` to create a revision and optionally test and activate it. Reports become project feedback visible in the Observer. Another inhabitant can invoke or revise the same tool. Installing through a tool uses the same isolated trial as a direct installation.
+
+Installed programs can pass information back to individual developers by writing a string to `["citizens", index, "cognition", "developmentNotes"]`. The next development context for that citizen includes its first 1,200 characters. Other citizens can modify the field like any other internal cognition data. The Observer shows both the first writes and the most recent writes by the active world kernel.
+
+Use `{path, copy: true}` to receive a detached record as `view.value` for direct use with native world functions. The host excludes account metadata and private host fields. The combined copy budget is 4,096 nodes and 65,536 string code units per frame. An oversized request fails before publication. Use narrower paths or paged reads for larger data sets. QuickJS supports `structuredClone` for plain world records and arrays inside the sandbox.
+
 ## Installing a world kernel
 
 Use `scope: "world"` on a test or install request for a module that exports `stepWorld({frame, views, realm, sources, revision})`. The module implements the transition in JavaScript. Return `{baseline, edits, reads?, realm?, time?, sourceReads?, software?}`. A false `baseline` gives the module the entire simulation pulse, including the choice of movement, biology, resource renewal, cognition, or an entirely different system. A true `baseline` applies the edits and then lets the existing simulation run. The host clock records the scheduled progress in either mode. A kernel can set `time: {minute, rate}` to anchor its next frame. Zero freezes the guest clock and negative rates reverse it. Guest `Date.now()` and frame boundaries follow that clock. Returning `time: null` restores the default. The Observer shows the guest clock separately. Scheduling, baseline physics, the audit log and checkpoint order use monotonic host minutes.
