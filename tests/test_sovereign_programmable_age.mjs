@@ -16,6 +16,7 @@ const wasm=new WebAssembly.Module(readFileSync(new URL('../worker/src/vendor/qui
 const machine=await loadMachine(wasm);
 const sourcePath='/source/world/environment.js';
 const sourceFiles={
+  '/source/world/live-draft.js':readFileSync(new URL('../world/live-draft.js',import.meta.url),'utf8'),
   [sourcePath]:readFileSync(new URL('../world/environment.js',import.meta.url),'utf8'),
   '/source/world/constants.js':readFileSync(new URL('../world/constants.js',import.meta.url),'utf8'),
 };
@@ -669,4 +670,33 @@ test('development rotates between checkpoints, shares executable work and rebase
   assert.equal(w.programmableAge.revision,2);
   assert.match(w.programmableAge.projects[b.id].feedback,/Workspace changed/);
   assert.equal(w.discoveredField,1);
+});
+
+test('guest assignments change live state through the normal transaction, with private data absent',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),[a,b]=w.citizens;
+  host.discover(w,a);
+  a.externalId='private-account';
+  const original=a.psychology.curiosity;
+  await host.turn(w,a,{action:'run',goal:'Adjust attention',revision:0,body:`
+    if (self.externalId || world.runtime || self !== world.citizens[index]) throw Error('wrong view');
+    console.log('before', self.psychology.curiosity);
+    self.psychology.curiosity /= 2;
+    world.absence = typeof world.privateHumanIntents;
+  `});
+  assert.equal(w.citizens[0].psychology.curiosity,original/2);
+  assert.equal(w.absence,'undefined');
+  assert.match(host.context(w,a).project.feedback,/before/);
+  assert.equal(host.context(w,b).sharedCode.length,1);
+  await host.turn(w,b,{action:'execute',goal:'Try a different change',revision:1,body:`
+    world.absence = 'mutated'; world.runtime = {unsafe:true};
+  `});
+  assert.equal(w.absence,'undefined');
+  assert.equal(w.programmableAge.journal.at(-1).type,'SOFTWARE_FAILED');
+  assert.equal(host.context(w,a).sharedCode.length,1);
+  assert.equal(host.context(w,a).sharedCode[0].author,a.id);
+  await host.turn(w,b,{action:'publish',revision:2,body:'self.psychology.curiosity += 0.001;'});
+  const start=b.psychology.curiosity;
+  for(let i=0;i<2;i++)await host.applyWorld(w,i,i+1,await host.prepareWorld(w,i,i+1));
+  assert.equal(b.psychology.curiosity,start+.001+.001);
+  assert.equal(w.programmableAge.installation.applied,2);
 });
