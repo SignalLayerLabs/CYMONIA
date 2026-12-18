@@ -24,6 +24,16 @@ export function startAction(world,citizen,spec,at=world.clock.worldMinute){
     const efficiency=actionEfficiency(world,citizen,spec.type);
     duration=Math.max(1,Math.ceil(duration/efficiency));
   }
+  // Align newly planned completions in a dense simulation so that many
+  // actors share one physical integration. Never shorten travel or work.
+  // Direct actions and existing commitments retain their exact timing.
+  if(spec.planId&&world.objects?.length>=8192){
+    const quantum=world.actionQuantumMinutes??5;
+    if(Number.isSafeInteger(quantum)&&quantum>1){
+      const end=Math.ceil((at+duration)/quantum)*quantum;
+      if(Number.isSafeInteger(end))duration=end-at;
+    }
+  }
   const sequence=Math.max(Number(world.actionSequence)||0,world.actions.length);
   const action={id:stableId('act',world.worldId,citizen.id,sequence,at,spec.type),actorId:citizen.id,type:spec.type,status:'active',purpose:spec.purpose||null,planId:spec.planId||null,startedWorldMinute:at,endsWorldMinute:at+duration,fromPosition:{...citizen.position},targetPosition,targetId:spec.targetId||null,concepts:[...(spec.concepts||[])],payload:spec.payload||{},reservedObjectIds:[...(spec.reservedObjectIds||[])],physics,path:physics?.path||null};
   world.actionSequence=sequence+1;

@@ -75,3 +75,9 @@ GitHub identity exists outside the world. An authenticated user can resolve or c
 The Observer may animate, interpolate, classify and explain canonical state. Those derivations cannot create buildings, give Citizens knowledge or rewrite history.
 
 See [`../reference/repository-map.md`](../reference/repository-map.md) for the complete code map and [`../operations/deployment.md`](../operations/deployment.md) for production topology.
+
+## Mature simulation timing and memory
+
+At 8,192 objects the baseline engine aligns newly planned actions to the next five-minute boundary after their required duration. A guest kernel can set the root field `actionQuantumMinutes` to another positive integer, including 1 for minute precision. Existing actions keep their timestamps. Biological integration still accounts for elapsed time. Background observation is staggered, and action completion or a new decision always triggers observation.
+
+At 4,096 learned records per citizen, the rolling episodic window retains 32 recent episodes. The cognitive input uses the last 12 of these. Learned concepts, provenance, source revisions and identity remain separate from this short-term window.

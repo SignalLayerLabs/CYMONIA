@@ -4,8 +4,11 @@ export const MAX_CITIZEN_MEMORIES=128;
 
 export function trimCitizenMemories(citizen){
   const memories=citizen.memories;
-  if(!Array.isArray(memories)||memories.length<=MAX_CITIZEN_MEMORIES)return 0;
-  const trimmed=memories.length-MAX_CITIZEN_MEMORIES;
+  // Mature citizens have a separate, durable learned knowledge archive.
+  // Keep more than the twelve recent episodes used in a cognitive turn.
+  const limit=citizen.knowledge?.length>=4096?32:MAX_CITIZEN_MEMORIES;
+  if(!Array.isArray(memories)||memories.length<=limit)return 0;
+  const trimmed=memories.length-limit;
   memories.splice(0,trimmed);
   return trimmed;
 }
