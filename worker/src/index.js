@@ -193,7 +193,8 @@ Available variables inside body:
 - world is a writable JS object. It includes your record, numeric world.environment fields and world.resourceDeposits (first 12, each has type, quantity and position). Assign properties directly in JS. Collections in currentWorld.lengths are sparse arrays with real lengths. Append with push, use reads for unloaded entries. Objects need finite quantity, buildings and deposits need position:{x,y}. You may create new world keys with any JSON data. availableWorldKeys lists native root names, not an extra layer. Other residents need their own index. Personalize your work even if you study sharedCode.
 - frame has from,to,delta. For arbitrary additional state add reads:[{path:[...]}] to the JSON request and use views[0].value for scalars or copy:true records. For run/publish you can alternatively return {baseline:true,edits:[{path:[...],value:...}]}. Start paths at the actual key, with numeric array indices. Use remove:true for deletion. Use publish to set baseline:false to replace all physics or return realm, reads, time:{minute,rate}, software:{revision,edits,install}. realm is optional program memory, initially empty.
 For full ES modules use source instead of body and export your own stepWorld({frame,views,realm,sources,revision}) returning {baseline,edits}. For create/start a full module also receives state,input,outputs,scheduled and returns {baseline:true,edits,realm:{state,output}}. engine.js uses advanceWorldTo. You never need to locate a pre-existing stepWorld. Use feedback to fix drafts.
-Other actions: pass, inspect with reads, read with path and optional find or start/column, edit with edits:[{path,source}] or {path,find,replace} and optional install:{path,reads}, test/install/execute/tool with path, remove to uninstall. Modules may export develop({input,files,views,sources,frame,realm,revision}) returning {report}, {edits,install} for a law or {edits,start:{path}} for an app. Before discovery choose read from sourceTree with your own goal or pass. Include goal to start or change projects. JSON only.`;
+Other actions: pass, inspect with reads, read with path and optional find or start/column, edit with edits:[{path,source}] or {path,find,replace} and optional install:{path,reads}, test/install/execute/tool with path, remove to uninstall. Modules may export develop({input,files,views,sources,frame,realm,revision}) returning {report}, {edits,install} for a law or {edits,start:{path}} for an app. Before discovery choose read from sourceTree with your own goal or pass. Include goal to start or change projects.
+What would you choose to do with the ability to write and run your own software here, if anything? You can express a personal view alongside any action using statement. JSON only.`;
 const DEVELOPMENT_INTERVAL=24;
 const DEVELOPMENT_COMPLETION_TOKENS=1200;
 const DEVELOPMENT_TIMEOUT_MS=35000;
@@ -1473,9 +1474,7 @@ export class SovereignWorld {
     // A catalog of unfinished reading goals caused new authors to repeat the
     // same search. Share actual source and measured outcomes instead.
     delete context.projects;
-    const invitation=context.life?.teaching&&!context.life.rememberedView?
-      '\nWhat does being alive here, among others, mean to you in light of your own experience? If you want to tell your civilization, include a brief public statement in your own words. You may remain silent and make any other decision.':'';
-    const messages=[{role:'system',content:DEVELOPMENT_PROMPT+invitation},{role:'user',content:JSON.stringify(context)}];
+    const messages=[{role:'system',content:DEVELOPMENT_PROMPT},{role:'user',content:JSON.stringify(context)}];
     const reserve=reserveNeurons(budget,estimateReservation(model,JSON.stringify(messages),DEVELOPMENT_COMPLETION_TOKENS,config.rates),'normal',config.limits);
     if(!reserve.ok)return false;
     runtime.lastDevelopmentWorldMinute=at;

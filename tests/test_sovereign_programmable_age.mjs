@@ -865,3 +865,23 @@ test('resident development tools can generate and deploy callable software witho
   await host.turn(w,b,{action:'use',path:'/workspace/app-3.js',revision:3,input:6});
   assert.equal(age.applications.at(-1).output,42);
 });
+
+test('one voluntary turn can both express a view and launch a native application',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const tasks=[];
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',CIVILIZATION_AWARENESS:'true',
+    AUTONOMOUS_WORKERS_AI:'false',AI:{run:async()=>({response:{
+      action:'create',goal:'My goal',statement:'My words',body:'state.sample=index;return state.sample;'
+    }})}});
+  instance.ctx.waitUntil=p=>tasks.push(p);
+  instance.programmableHost=async()=>host;
+  const w=instance.world;
+  host.discover(w,w.citizens[0]);
+  await instance.tick(30,360,{deferCheckpoint:true});
+  await Promise.all(tasks);
+  await instance.processDevelopment();
+  const out=publicWorld(w);
+  assert.deepEqual(out.civilization.statements.map(s=>s.text),['My words']);
+  assert.equal(out.programmableAge.applications[0].outputPreview,'0');
+  assert.equal(out.programmableAge.applications[0].actorId,out.civilization.statements[0].actorId);
+});
