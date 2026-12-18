@@ -56,9 +56,53 @@ A run returns `{baseline:true,edits}` and applies a single transaction without r
 
 Function bodies run through the editable guest module `/source/world/live-draft.js`. Ordinary JavaScript assignments on `world` and `self` generate transaction entries inside QuickJS. The execution host checks the entire transaction before applying it. A failure leaves prior world values intact. The optional console buffers short diagnostics for author feedback inside the guest.
 
-Each invocation refreshes a partial view with the author's numeric body, psychology, position and skill fields, numeric environment fields and the first twelve resource deposits. The author is available at `world.citizens[index]`. Other indices are unloaded. Use reads and views to access additional state and explicit edits for paths outside the projection. The length of a projected array does not measure total population or resources.
+Each invocation refreshes a partial view with the author's numeric body, psychology, position and skill fields, numeric environment fields and the first twelve resource deposits. The author is available at `world.citizens[index]`. Other indices are unloaded. Use reads and views to access additional state and explicit edits for paths outside the projection. Public root arrays have their actual lengths inside the guest, so push() appends at the correct index. Unloaded entries are holes. Use a page to read them before changing them.
 
 The editor suggests code from previous executions with observed changes. Failed attempts stay available in the workspace and the author's feedback. No host properties or network bindings are added to QuickJS.
+
+### Resident software
+
+Residents can define interfaces, data structures and algorithms in native
+JavaScript. There is no registry of app types. A program may compute a
+result without writing a single world field. It may also change the world
+through the same transaction used by an individual experiment.
+
+* `create` accepts a goal, a JavaScript body or full module and an optional
+  name and path. It saves the source and immediately invokes it. `start`
+  invokes a saved module at the current revision. A successful replacement
+  preserves the previous state. Failed drafts remain editable while the
+  previous deployment continues running. A development tool can generate
+  and launch another program by returning `{edits,start:{path}}` from
+  its `develop` export.
+* `use` calls a path with optional JSON input. The caller becomes `self`.
+  A resident can also choose an application path during ordinary strategic
+  cognition. This passes null input. The strategy and private directions
+  stay outside the program. Human direction requests omit this option.
+* `stop` removes the deployment and its state. Source and historical
+  releases remain accessible. Any resident can revise or stop a deployment.
+
+A body can mutate `state`, initially an empty object, and return a public
+JSON result. Each path has its own persistent state. Set `links` to an array
+of other application paths and access their last committed results through
+`outputs[path]`. Missing paths yield null. A full module exports
+`stepWorld` and returns `{baseline:true, edits, realm:{state, output}}`.
+The application envelope leaves the installed kernel and its realm intact.
+
+With a positive integer `intervalMinutes`, the scheduler offers repeated
+calls with `scheduled=true`, null input and the deploying resident as the
+actor. Zero means on demand. A simulation pulse runs at most one due
+program before the kernel. Missed intervals coalesce and successful calls
+rotate to the back. A scheduled error pauses only that deployment.
+Manual calls preserve the next scheduled minute. Timers use the canonical
+world clock. The frame reflects the active law's clock transformation.
+
+The writer reconstructs workspace dependencies at the deployed revision.
+Unmodified built-in imports follow the installed host bundle on upgrades.
+The same isolated QuickJS execution budgets apply. Active application data
+shares a 1 MiB checkpoint allocation. The Observer shows committed source,
+run counts, latest caller, sampled writes, errors and an output preview
+up to 320 characters. It omits application state. The development context
+includes every deployed path and short previews for twelve recent calls.
 
 ### Inference and accounting
 

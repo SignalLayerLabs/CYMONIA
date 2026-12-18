@@ -347,6 +347,8 @@ try {
   const sourceHash='a'.repeat(64),source='export const markup = "<script>fixture</script>";';
   liveWorld.clock.worldMinute++;
   liveWorld.programmableAge={
+    applications:[{name:'<script>App</script>',hash:sourceHash,path:'/workspace/peer.js',revision:2,
+      actorId:recoveredId,lastCaller:recoveredId,executions:7,lastExecutionWorldMinute:24,outputPreview:'<img src=x>'}],
     discovered:{actorId:recoveredId,worldMinute:20},revision:1,projects:[{actorId:recoveredId,goal:'Change the seasonal cycle'}],
     installation:{path:'/workspace/climate.js',revision:1,actorId:recoveredId,applied:4,changes:['temperatureC']},
     releases:[{type:'WORLD_PROGRAM_RAN',revision:1,actorId:recoveredId,worldMinute:20,
@@ -368,7 +370,9 @@ try {
   await page.locator('#programmableOpen').click();
   assert.match(await page.locator('#programmableSummary').innerText(),/4 executions/);
   assert.match(await page.locator('.age-delta').first().innerText(),/0.2 → 0.6/);
-  assert.equal(await page.locator('.age-execution script').count(),0);
+  assert.match(await page.locator('.age-app').innerText(),/7 executions/);
+  assert.match(await page.locator('.age-app').innerText(),/Output · <img src=x>/);
+  assert.equal(await page.locator('.age-execution script, .age-app img').count(),0);
   await page.locator('#programmableSummary [data-age-hash]').first().click();
   await page.locator('#programmableCode code').waitFor();
   assert.equal(await page.locator('#programmableCode code').textContent(),source);

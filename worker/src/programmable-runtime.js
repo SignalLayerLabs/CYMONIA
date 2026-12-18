@@ -2,9 +2,9 @@ import {lifeContext,expressPerspective} from '../../world/civilization.js';
 import {executeGuest,guestPath} from './guest-javascript.js';
 import {hash32} from '../../world/rng.js';
 import {renewNaturalResources} from '../../world/environment.js';
-import {applyWorldEdits,normalizeSourceReads,normalizeWorldReads,normalizeWorldResult,readWorldPages} from '../../world/world-kernel.js';
+import {applyWorldEdits,normalizeSourceReads,normalizeWorldReads,normalizeWorldResult,readWorldPages,worldCollectionLengths} from '../../world/world-kernel.js';
 import {
-  discoverProgramming,recordDevelopment,recordWorldRelease,updateDevelopmentGoal,validateRealmResult,worldFile,writeWorldFiles,
+  filesAtRevision,discoverProgramming,recordDevelopment,recordWorldRelease,updateDevelopmentGoal,validateRealmResult,worldFile,writeWorldFiles,
 } from '../../world/programmable-age.js';
 
 const FEEDBACK_LIMIT=600;
@@ -58,6 +58,9 @@ function trackEffects(world,edits){
 const BODY_START="import {withWorld} from '/source/world/live-draft.js';\n"+
   'export function stepWorld(input) {\n'+
   '  return withWorld(input, ({world,self,index,frame,views,realm,sources,revision,console})=>{\n';
+const APP_START="import {withApplication} from '/source/world/live-draft.js';\n"+
+  'export function stepWorld(context) {\n'+
+  '  return withApplication(context, ({world,self,index,frame,views,realm,sources,revision,console,input,state,outputs,scheduled})=>{\n';
 const BODY_END='\n  });\n}';
 
 function sharedCode(age){
@@ -69,12 +72,13 @@ function sharedCode(age){
     const file=v.changes.find(c=>c.hash&&age.files[c.path]===c.hash);
     if(!file)continue;
     const release=age.releases?.findLast(r=>r.revision===v.revision&&r.path===file.path);
-    if(!release||release.fault||!release.changes?.length)continue;
+    if(!release||release.fault||(!release.changes?.length&&release.type!=='WORLD_APP_STARTED'))continue;
     seen.add(v.authorId);
     const module=age.sources[file.hash];
-    const wrapped=module.startsWith(BODY_START)&&module.endsWith(BODY_END);
-    const authored=wrapped?module.slice(BODY_START.length,-BODY_END.length):module;
-    examples.push({author:v.authorId,path:file.path,revision:v.revision,format:wrapped?'body':'source',
+    const prefix=module.startsWith(APP_START)?APP_START:BODY_START;
+    const wrapped=module.startsWith(prefix)&&module.endsWith(BODY_END);
+    const authored=wrapped?module.slice(prefix.length,-BODY_END.length):module;
+    examples.push({component:release.component,author:v.authorId,path:file.path,revision:v.revision,format:wrapped?'body':'source',
       source:authored.slice(0,700),changes:release.changes.slice(0,10),
       effects:release.effects?.slice(0,4)});
   }
@@ -98,7 +102,7 @@ function localState(world,actorId){
     local.resourceDeposits.push({type:typeof d.type==='string'?d.type.slice(0,64):null,
       quantity:typeof d.quantity==='number'?d.quantity:null,position:numbers(['resourceDeposits',i,'position'])});
   }
-  return {index,local};
+  return {index,local,lengths:worldCollectionLengths(world)};
 }
 
 function worldInput(world,from,to,reads,sourceFiles,sourceReads=[],actorId){
@@ -148,7 +152,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
 
   function context(world,actor){
     const age=world.programmableAge,project=age?.projects[actor.id];
-    const {index,local}=localState(world,actor.id);
+    const {index,local,lengths}=localState(world,actor.id);
     const previous=age?.releases?.findLast(r=>r.actorId===actor.id&&r.firstExecutionWorldMinute!=null);
     const lastAttempt=world.runtime?.developmentAttempts?.find(item=>item.actorId===actor.id);
     const facts=(actor.plans||[]).slice(-5).map(plan=>({status:plan.status,activity:plan.affordanceFamily,
@@ -163,8 +167,11 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
         recentWork:facts},
       lastExecution:previous?{minute:previous.firstExecutionWorldMinute,revision:previous.revision,
         changes:previous.changes?.slice(0,10),effects:previous.effects?.slice(0,8)}:undefined,
-      currentWorld:{environment:local.environment,resourceDeposits:local.resourceDeposits},
+      currentWorld:{lengths,environment:local.environment,resourceDeposits:local.resourceDeposits},
       sharedCode:sharedCode(age),
+      applications:(age?.applications||[]).slice(-12).map(({path,name,revision,intervalMinutes,output,fault})=>
+        ({path,name,revision,intervalMinutes,output:JSON.stringify(output).slice(0,160),fault:fault?.slice(0,160)})),
+      applicationPaths:(age?.applications||[]).map(app=>app.path),
       availableWorldKeys:readWorldPages(world,[{path:[],start:0,limit:24}])[0].entries.map(e=>e.key),
       revision:age?.revision??0,sourceRevision,minute:world.clock.worldMinute,
       discovered:Boolean(age),
@@ -188,6 +195,64 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
       sourceTree:Object.keys(sourceFiles).filter(path=>age?.files[path]!==null),
       removedModules:Object.keys(age?.files||{}).filter(path=>age.files[path]===null),
     };
+  }
+
+  // The writer serializes application calls. No state or output is committed
+  // until the guest result, world transaction and storage budget all pass.
+  async function invoke(world,actor,app,previous,{start=false,scheduled=false,input=null}={}){
+    const age=world.programmableAge,revision=age.revision,at=world.clock.worldMinute;
+    const frame=worldInput(world,start?at:app.lastExecutionWorldMinute,at,app.reads,sourceFiles,app.sourceReads,actor.id);
+    const outputs=Object.fromEntries(app.links.map(path=>[path,age.applications?.find(a=>a.path===path)?.output??null]));
+    const value=await run(world,app.path,'stepWorld',{...frame,input,state:app.state,outputs,scheduled},
+      filesAtRevision(age,app.revision));
+    if(age.revision!==revision||age.applications?.find(a=>a.path===app.path)!==previous)
+      throw new Error('Application or workspace changed during execution');
+    const result=normalizeWorldResult(value);
+    if(!result.baseline||result.time!==undefined||result.software||!result.realm?.state||
+      typeof result.realm.state!=='object'||Array.isArray(result.realm.state))
+      throw new Error('Applications return {baseline:true,edits,realm:{state,output}}. Use publish for kernel controls.');
+    const changes=applyWorldEdits(world,result.edits,{preview:true});
+    const next={...app,state:result.realm.state,output:result.realm.output??null,
+      reads:result.reads??app.reads,sourceReads:result.sourceReads??app.sourceReads,
+      executions:app.executions+1,lastCaller:actor.id,lastExecutionWorldMinute:at,
+      nextMinute:app.intervalMinutes?(start||scheduled?at+app.intervalMinutes:app.nextMinute):null,
+      changes:changes.slice(0,12),effects:[],fault:null};
+    const applications=(age.applications||[]).filter(a=>a!==previous);
+    applications.push(next);
+    if(new TextEncoder().encode(JSON.stringify(applications)).length>1024*1024)
+      throw new Error('Application data exceeds the shared checkpoint budget');
+    const {path,hash,name}=app;
+    const observe=trackEffects(world,result.edits);
+    let release;
+    if(start){
+      release=recordWorldRelease(world,actor,'WORLD_APP_STARTED',{path,hash,name,revision,component:'application',
+        goal:age.projects[actor.id].goal,changes,firstExecutionWorldMinute:at,previousRevision:previous?.revision??null});
+    }else if(!scheduled){
+      recordDevelopment(world,actor,'WORLD_APP_USED',{path,revision:app.revision,changes:next.changes});
+    }
+    applyWorldEdits(world,result.edits);
+    next.effects=observe();
+    if(release)release.effects=next.effects;
+    age.applications=applications;
+    const diagnostic=typeof value.diagnostic==='string'?value.diagnostic.slice(0,120):'';
+    return 'Ran '+path+' · '+JSON.stringify(next.output).slice(0,360)+' '+diagnostic;
+  }
+
+  async function pulseApplication(world){
+    const age=world.programmableAge,at=world.clock.worldMinute;
+    // Rotate successful calls to the tail. Coalesce missed intervals after
+    // downtime so application load cannot multiply the clock catch-up loop.
+    const app=age?.applications?.find(a=>!a.fault&&a.nextMinute!=null&&a.nextMinute<=at);
+    if(!app)return;
+    const actor={id:app.actorId};
+    try{await invoke(world,actor,app,app,{scheduled:true});}
+    catch(error){
+      if(!age.applications.includes(app))return;
+      if(error.transient){app.nextMinute=at+app.intervalMinutes;return;}
+      app.fault=String(error.message).slice(0,FEEDBACK_LIMIT);
+      if(age.projects[actor.id])feedback(age.projects[actor.id],app.fault);
+      recordDevelopment(world,actor,'WORLD_APP_FAULT',{path:app.path,revision:app.revision,message:app.fault});
+    }
   }
 
   async function turn(world,actor,decision){
@@ -218,7 +283,9 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
       if(!Object.hasOwn(sourceFiles,firstPath))return retry('File missing. Choose an exact file path from sourceTree.');
       discover(world,actor);
     }
-    const age=world.programmableAge,project=updateDevelopmentGoal(world,actor,decision.goal);
+    const age=world.programmableAge;
+    // Calling public software does not require opening a development project.
+    const project=updateDevelopmentGoal(world,actor,decision.goal)??(['use','stop'].includes(decision.action)?{}:null);
     if(!project)return retry('Include your own goal to begin a project, or pass.');
     project.worldMinute=world.clock.worldMinute;
     let path;
@@ -255,18 +322,59 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
           recordDevelopment(world,actor,'SOFTWARE_SOURCE_READ',{path,start,column});
           break;
         }
+        case 'start':
+        case 'use':
+        case 'stop': {
+          path=guestPath(decision.path);
+          if(decision.revision!==age.revision)throw new Error('Use the current revision');
+          const previous=age.applications?.find(a=>a.path===path);
+          if(action!=='start'&&!previous)throw new Error('Choose a running application');
+          if(action==='stop'){
+            recordWorldRelease(world,actor,'WORLD_APP_STOPPED',{component:'application',path,
+              revision:age.revision,previousRevision:previous.revision});
+            age.applications=age.applications.filter(a=>a!==previous);
+            feedback(project,'Stopped '+path);
+            break;
+          }
+          if(action==='use'&&previous.fault)throw new Error('Restart this program with start after repair');
+          const intervalMinutes=decision.intervalMinutes??previous?.intervalMinutes??0;
+          if(!Number.isSafeInteger(intervalMinutes)||intervalMinutes<0||!Number.isSafeInteger(world.clock.worldMinute+intervalMinutes))
+            throw new Error('Use a whole intervalMinutes, zero for on demand');
+          const links=decision.links??previous?.links??[];
+          if(!Array.isArray(links)||links.some(path=>typeof path!=='string'))throw new Error('Provide an array of linked paths');
+          const app=action==='use'?previous:{
+            path,hash:age.files[path],revision:age.revision,actorId:actor.id,intervalMinutes,
+            name:(typeof decision.name==='string'&&decision.name.trim().slice(0,100))||previous?.name||path,
+            links:[...new Set(links.map(link=>guestPath(link)))],reads:normalizeWorldReads(decision.reads??previous?.reads),
+            sourceReads:normalizeSourceReads(decision.sourceReads??previous?.sourceReads),
+            executions:0,state:previous?.state??{},
+          };
+          if(!app.hash)throw new Error('Choose a committed module');
+          feedback(project,await invoke(world,actor,app,previous,{start:action==='start',input:decision.input}));
+          break;
+        }
+        case 'create':
         case 'run':
         case 'publish': {
-          path=decision.path??('/workspace/author-'+hash32(actor.id).toString(16)+'.js');
+          path=decision.path;
+          if(path==null&&action==='create'){
+            let number=age.revision;
+            do{path='/workspace/app-'+(++number)+'.js';}
+            while(age.files[path]||age.applications?.some(app=>app.path===path));
+          }
+          path??='/workspace/author-'+hash32(actor.id).toString(16)+'.js';
           if(typeof decision.body!=='string'&&typeof decision.source!=='string')
             throw new Error('Provide a JavaScript function body or full module source');
           // An author may paste a complete exported module into the body
           // field. Compile it verbatim instead of nesting two exports.
           const source=typeof decision.source==='string'?decision.source:
             /^\s*export\s+(?:async\s+)?function\s+stepWorld\b/.test(decision.body)?decision.body:
-            BODY_START+decision.body+BODY_END;
+            (action==='create'?APP_START:BODY_START)+decision.body+BODY_END;
           const version=await writeWorldFiles(world,actor,decision.revision,[{path,source}],'editor',sourceFiles);
           project.opened=[{path,start:1,column:0}];
+          if(action==='create')return turn(world,actor,{action:'start',revision:version.revision,path,
+            name:decision.name,intervalMinutes:decision.intervalMinutes,links:decision.links,
+            input:decision.input,reads:decision.reads,sourceReads:decision.sourceReads});
           return turn(world,actor,{action:action==='run'?'execute':'install',scope:'world',
             revision:version.revision,path,reads:decision.reads,sourceReads:decision.sourceReads});
         }
@@ -334,11 +442,15 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
           if(decision.revision!==age.revision)throw new Error('Workspace changed during tool execution');
           const report=typeof result?.report==='string'?result.report.trim():'';
           const writes=Array.isArray(result?.edits)&&result.edits.length>0;
-          if(!writes&&(!report||result?.install||result?.edits!==undefined))
+          if(!writes&&(!report||result?.install||result?.start||result?.edits!==undefined))
             throw new Error('Return a report string or non-empty file edits');
           if(writes)await writeWorldFiles(world,actor,decision.revision,result.edits,path,sourceFiles);
           feedback(project,report||`Tool wrote workspace revision ${age.revision}`);
           recordDevelopment(world,actor,'SOFTWARE_TOOL_EXECUTED',{path,revision:age.revision});
+          if(result.start&&writes){
+            const {path,name,input,links,reads,sourceReads,intervalMinutes}=result.start;
+            return turn(world,actor,{action:'start',revision:age.revision,path,name,input,links,reads,sourceReads,intervalMinutes});
+          }
           if(result.install)return turn(world,actor,{action:'install',scope:'world',revision:age.revision,
             path:result.install.path,reads:result.install.reads,sourceReads:result.install.sourceReads});
           break;
@@ -474,5 +586,5 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     return applyEnvironment(world,from,to,baseline,prepareEnvironment(world,from,to));
   }
 
-  return {discover,context,turn,stepEnvironment,prepareEnvironment,applyEnvironment,prepareWorld,applyWorld};
+  return {discover,context,turn,pulseApplication,stepEnvironment,prepareEnvironment,applyEnvironment,prepareWorld,applyWorld};
 }

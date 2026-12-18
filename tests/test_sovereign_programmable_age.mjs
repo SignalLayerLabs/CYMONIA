@@ -728,3 +728,160 @@ test('authors and peers see live resource types separately from historical write
   assert.equal(self.currentWorld.environment.temperatureC,w.environment.temperatureC);
   assert.equal(publicWorld(w).programmableAge.firstExecution.revision,1);
 });
+
+test('resident programs share results and survive SQLite restart alongside the active law',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),w=instance.world,[a,b]=w.citizens;
+  const age=host.discover(w,a),path='/workspace/shared.js';
+  await host.turn(w,a,{action:'publish',revision:0,goal:'Model a cycle',body:'world.cycle=frame.to;'});
+  const rule=age.installation;
+  await host.turn(w,a,{action:'create',revision:1,goal:'Transform symbols',name:'Transform',path,input:'ab',
+    body:"state.words??=[]; state.words.push(input); return state.words.map(x=>[...x].reverse().join('')); "});
+  assert.deepEqual(age.applications?.[0]?.output,['ba'],age.projects[a.id].feedback);
+  assert.equal(host.context(w,b).applications[0].name,'Transform');
+  assert.match(host.context(w,b).sharedCode[0].source,/reverse/);
+  await host.turn(w,b,{action:'use',goal:'Add a word',path,revision:2,input:'sky'});
+  assert.deepEqual(age.applications[0].output,['ba','yks']);
+  assert.equal(age.applications[0].lastCaller,b.id);
+  await host.turn(w,b,{action:'create',revision:2,links:[path],intervalMinutes:4,
+    body:"world.otherSystem=outputs['/workspace/shared.js'].join('-');return [index,scheduled];"});
+  assert.equal(w.otherSystem,'ba-yks',age.projects[b.id].feedback);
+  assert.equal(age.installation,rule);
+  assert.equal(age.applications.length,2);
+  assert.equal(publicWorld(w).programmableAge.applications[0].state,undefined);
+  await instance.persist({forceSeal:true});
+  const restored=(await wake(storage)).instance.world;
+  assert.ok(verifyLedger(restored));
+  await host.turn(restored,restored.citizens[0],{action:'use',revision:3,path,input:'dog'});
+  restored.clock.worldMinute+=5;
+  await host.pulseApplication(restored);
+  assert.equal(restored.otherSystem,'ba-yks-god');
+  assert.deepEqual(restored.programmableAge.applications.at(-1).output,[1,true]);
+  await host.applyWorld(restored,5,7,await host.prepareWorld(restored,5,7));
+  assert.equal(restored.cycle,7);
+  await host.turn(restored,restored.citizens[1],{action:'stop',revision:3,path});
+  assert.equal(restored.programmableAge.applications.length,1);
+  assert.equal(restored.programmableAge.installation.revision,1);
+});
+
+test('app imports stay pinned through edits, unsuccessful replacement and peer upgrade',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),[a,b]=w.citizens;
+  const age=host.discover(w,a),lib='/workspace/lib.js',path='/workspace/main.js';
+  await host.turn(w,a,{...edit(0,lib,'export const n=2;'),goal:'Compute'});
+  await host.turn(w,a,{action:'create',revision:1,path,source:`
+    import {n} from './lib.js';
+    export function stepWorld({state}) {
+      state.sum=(state.sum??0)+n;
+      return {baseline:true,edits:[],realm:{state,output:state.sum}};
+    }`});
+  assert.equal(age.applications?.[0].output,2,age.projects[a.id].feedback);
+  await host.turn(w,b,{...edit(2,lib,'export const n=10;'),goal:'Change step'});
+  await host.turn(w,b,{action:'use',path,revision:3});
+  assert.equal(age.applications[0].output,4);
+  await host.turn(w,b,{action:'start',path,revision:3});
+  assert.equal(age.applications[0].output,14);
+  assert.equal(age.applications[0].actorId,b.id);
+  await host.turn(w,a,{action:'create',path,revision:3,body:'state.sum=0;world.incomplete=1;world.runtime={};'});
+  assert.equal(age.journal.at(-1).type,'SOFTWARE_FAILED');
+  assert.equal(w.incomplete,undefined);
+  assert.equal(age.applications[0].state.sum,14);
+  await host.turn(w,b,{action:'use',path,revision:4});
+  assert.equal(age.applications[0].output,24);
+  await host.turn(w,a,{action:'stop',path,revision:3});
+  assert.equal(age.applications.length,1);
+});
+
+test('the canonical tick runs one due app, isolates faults and keeps advancing without a kernel',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),w=instance.world,[a,b]=w.citizens;
+  instance.programmableHost=async()=>host;
+  const age=host.discover(w,a),at=w.clock.worldMinute;
+  await host.turn(w,a,{action:'create',revision:0,intervalMinutes:1,goal:'Test isolation',
+    body:"if(scheduled){world.partial=true; throw Error('fault');} return typeof fetch;"});
+  await host.turn(w,b,{action:'create',revision:1,intervalMinutes:1,goal:'Measure',
+    body:'state.n=(state.n||0)+1;world.count=state.n;return state.n;'});
+  assert.equal(age.applications[0].output,'undefined');
+  w.clock.worldMinute+=1;
+  w.clock.realEpochMs=Date.now()-10000;
+  await instance.tick(30,360,{deferCheckpoint:true});
+  assert.match(age.applications[0].fault,/fault/);
+  assert.equal(w.partial,undefined);
+  assert.equal(w.count,1);
+  assert.ok(w.clock.worldMinute>at+1);
+  await host.pulseApplication(w);
+  assert.equal(w.count,2);
+  await host.pulseApplication(w);
+  assert.equal(w.count,2);
+});
+
+test('native arrays append at real collection lengths and omit host records',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),a=w.citizens[0],size=w.objects.length;
+  const age=host.discover(w,a);
+  await host.turn(w,a,{action:'create',revision:0,goal:'Add data',body:`
+    if(world.ledger||world.privateHumanIntents||world.runtime)throw Error('host data');
+    world.objects.push({id:'resident:1',quantity:1},{id:'resident:2',quantity:2});
+    return world.objects.length;`});
+  assert.equal(w.objects.length,size+2,age.projects[a.id].feedback);
+  assert.equal(age.applications[0].output,size+2);
+  assert.equal(w.objects.at(-1).id,'resident:2');
+  await host.turn(w,a,{action:'run',revision:1,body:"world.objects.push({quantity:1},{});"});
+  assert.equal(w.objects.length,size+2);
+  assert.match(age.projects[a.id].feedback,/quantity/);
+});
+
+test('a strategy can use resident software without a project or forwarding private data',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  let offered;
+  const path='/workspace/choice.js';
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',AI:{run:async(model,{messages})=>{
+    offered=JSON.parse(messages[1].content).applications;
+    return {response:{intent:'explore',useApplication:path,input:'private'},usage:{prompt_tokens:110,completion_tokens:10}};
+  }}});
+  instance.programmableHost=async()=>host;
+  const w=instance.world,[a,b]=w.citizens,age=host.discover(w,a);
+  await host.turn(w,a,{action:'create',revision:0,goal:'Choose',path,body:'return {index,input};'});
+  queueCognition(w,b,'discovery',1,w.clock.worldMinute);
+  await instance.processCognition(1);
+  assert.equal(offered[0].path,path);
+  assert.deepEqual(age.applications[0].output,{index:1,input:null});
+  assert.equal(age.projects[b.id],undefined);
+  assert.equal(age.journal.at(-1).type,'WORLD_APP_USED');
+});
+
+test('resident development tools can generate and deploy callable software without replacing the kernel',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),[a,b]=w.citizens;
+  const age=host.discover(w,a),path='/workspace/factory.js';
+  await host.turn(w,a,{...edit(0,path,`
+    export function develop({input}){
+      const path='/workspace/app-3.js';
+      const source='export function stepWorld({state,input}){return {baseline:true,edits:[],realm:{state,output:input*'+input+'}}}';
+      return {edits:[{path,source}],start:{path,input:5}};
+    }`),goal:'Generate a module'});
+  await host.turn(w,a,{action:'tool',revision:1,path,input:7});
+  assert.equal(age.applications?.[0].output,35,age.projects[a.id].feedback);
+  await host.turn(w,b,{action:'create',revision:2,goal:'Independent software',body:'return 1;'});
+  assert.equal(age.applications.length,2);
+  assert.equal(age.installation,null);
+  await host.turn(w,b,{action:'use',path:'/workspace/app-3.js',revision:3,input:6});
+  assert.equal(age.applications.at(-1).output,42);
+});
+
+test('one voluntary turn can both express a view and launch a native application',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const tasks=[];
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',CIVILIZATION_AWARENESS:'true',
+    AUTONOMOUS_WORKERS_AI:'false',AI:{run:async()=>({response:{
+      action:'create',goal:'My goal',statement:'My words',body:'state.sample=index;return state.sample;'
+    }})}});
+  instance.ctx.waitUntil=p=>tasks.push(p);
+  instance.programmableHost=async()=>host;
+  const w=instance.world;
+  host.discover(w,w.citizens[0]);
+  await instance.tick(30,360,{deferCheckpoint:true});
+  await Promise.all(tasks);
+  await instance.processDevelopment();
+  const out=publicWorld(w);
+  assert.deepEqual(out.civilization.statements.map(s=>s.text),['My words']);
+  assert.equal(out.programmableAge.applications[0].outputPreview,'0');
+  assert.equal(out.programmableAge.applications[0].actorId,out.civilization.statements[0].actorId);
+});

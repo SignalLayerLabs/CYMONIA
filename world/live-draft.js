@@ -2,6 +2,12 @@
 // part of the world. The host validates every returned transaction.
 export function withWorld(input,develop){
   const {local,index}=input;
+  // The host transmits lengths, never entire collections. Sparse arrays
+  // make push() append at the real end even outside the loaded page.
+  for(const [key,length] of Object.entries(input.lengths||{})){
+    local[key]??=[];
+    local[key].length=length;
+  }
   const edits=[];
   const proxies=new WeakMap();
   function track(target,path){
@@ -39,4 +45,14 @@ export function withWorld(input,develop){
   if(!combined.length&&result?.edits===undefined&&result?.time===undefined&&result?.software===undefined&&result?.realm===undefined)
     throw new Error('No writes detected. Assign to world or self, or return {baseline, edits}. '+logs.join(' '));
   return {baseline:true,...result,edits:combined,diagnostic:logs.join(' ')};
+}
+
+// A program can produce a useful result without changing any world fields.
+// State and public output cross the same JSON boundary as world edits.
+export function withApplication(context,program){
+  return withWorld(context,tools=>{
+    const output=program(tools);
+    if(output?.then)throw new Error('Use an async stepWorld module for asynchronous work');
+    return {realm:{state:tools.state,output:output??null}};
+  });
 }

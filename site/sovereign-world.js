@@ -490,6 +490,8 @@ function locateMyAvatar({follow=false,inspect=false}={}){
   toast(follow?'Following your Citizen':'Located your Citizen');return true;
 }
 const DEVELOPMENT_EVENTS={
+  WORLD_APP_STARTED:'Started a program',WORLD_APP_USED:'Used a program',
+  WORLD_APP_STOPPED:'Stopped a program',WORLD_APP_FAULT:'Program paused after an error',
   WORLD_PROGRAM_RAN:'Executed a one-time program',
   SOFTWARE_PROJECT_OPENED:'Opened a project',SOFTWARE_SOURCE_READ:'Studied source',
   SOFTWARE_WORLD_INSPECTED:'Inspected world state',SOFTWARE_COMMITTED:'Committed source',SOFTWARE_TEST_PASSED:'Executed a passing test',
@@ -534,6 +536,17 @@ function renderProgrammableAge(){
   out.innerHTML=`
     <p>${label(age.discovered.actorId)} discovered programmable source · ${esc(dateLabel(age.discovered.worldMinute))}</p>
     ${recent?'<h3>What changed</h3>'+recent:''}
+    <h3>Resident software</h3>
+    ${(age.applications||[]).map(app=>`<article class="age-execution age-app">
+      <strong>${esc(app.name)}</strong>
+      <small>${label(app.actorId)} · revision ${Number(app.revision)} · ${Number(app.executions)} executions</small>
+      ${sourceButton(app.path,app.hash)}
+      <small>${app.fault?'Paused · '+esc(app.fault):app.intervalMinutes?'Every '+Number(app.intervalMinutes)+' world minutes':'On demand'}</small>
+      <small>Last run · ${label(app.lastCaller)} · minute ${Number(app.lastExecutionWorldMinute)}</small>
+      <code>Output · ${esc(app.outputPreview)}</code>
+      ${effects(app)}
+      ${app.changes?.length?`<small>Changed ${esc(app.changes.join(', '))}</small>`:''}
+    </article>`).join('')||'<p>No resident programs running.</p>'}
     <h3>Active world rule</h3>
     ${rule?.effects?.length?`<small>Latest sampled writes · minute ${Number(rule.effectMinute)}</small>${effects(rule)}`:''}
     ${age.time&&rule?.scope==='world'?`<p>Program clock · minute ${Number(age.time.minute)+((Number(state.world.clock.worldMinute)-Number(age.time.anchor))*Number(age.time.rate))} · rate ${Number(age.time.rate)}×</p>`:''}

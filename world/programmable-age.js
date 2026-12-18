@@ -106,12 +106,37 @@ export function recordWorldRelease(world,citizen,type,detail){
   return release;
 }
 
+// Rebuild the file references of a running revision without storing a
+// separate copy of the workspace for every program in every checkpoint.
+export function filesAtRevision(age,revision){
+  if(revision===age.revision)return age.files;
+  const files={};
+  for(const version of age.versions){
+    if(version.revision>revision)break;
+    for(const {path,hash,restored} of version.changes){
+      if(restored||(hash===null&&path.startsWith('/workspace/')))delete files[path];
+      else files[path]=hash;
+    }
+  }
+  return files;
+}
+
+export function applicationDirectory(age){
+  return (age?.applications||[]).map(app=>({
+    path:app.path,name:app.name,actorId:app.actorId,revision:app.revision,hash:app.hash,
+    intervalMinutes:app.intervalMinutes,executions:app.executions,lastCaller:app.lastCaller,
+    lastExecutionWorldMinute:app.lastExecutionWorldMinute,nextMinute:app.nextMinute,
+    changes:app.changes,effects:app.effects,fault:app.fault,
+    outputPreview:JSON.stringify(app.output).slice(0,320),
+  }));
+}
+
 export function publicProgrammableAge(world){
   const age=world.programmableAge;
   if(!age)return undefined;
   const installation=age.installation;
   const firstExecution=age.releases?.find(r=>r.firstExecutionWorldMinute!=null&&r.changes?.length);
-  return {firstExecution,discovered:age.discovered,revision:age.revision,installation:installation?{
+  return {firstExecution,applications:applicationDirectory(age),discovered:age.discovered,revision:age.revision,installation:installation?{
     path:installation.path,revision:installation.revision,actorId:installation.actorId,worldMinute:installation.worldMinute,
     scope:installation.scope||'environment',applied:installation.applied||0,changes:installation.changes||[],fault:installation.fault||null,
     effects:installation.effects,effectMinute:installation.effectMinute,

@@ -50,6 +50,12 @@ function descriptor(value){
   return {kind:'value',value};
 }
 
+export function worldCollectionLengths(world){
+  return Object.fromEntries(Object.keys(world)
+    .filter(key=>!HOST_FIELDS.has(key)&&!PRIVATE_KEYS.has(key)&&Array.isArray(world[key]))
+    .map(key=>[key,world[key].length]));
+}
+
 export function normalizeWorldReads(requests=[]){
   if(!Array.isArray(requests)||requests.length>MAX_READS)throw new Error('World reads exceed the frame budget');
   return requests.map(request=>{
