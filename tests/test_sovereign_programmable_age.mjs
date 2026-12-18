@@ -712,3 +712,19 @@ test('shared excerpts omit editor scaffolding and pasted exports remain native m
   assert.equal(w.counter,2);
   assert.equal(host.context(w,a).sharedCode[0].source,module);
 });
+
+test('authors and peers see live resource types separately from historical writes',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),[a,b]=w.citizens;
+  host.discover(w,a);
+  const original=w.resourceDeposits[0].type;
+  await host.turn(w,a,{action:'run',goal:'Reclassify',revision:0,body:"world.resourceDeposits[0].type='new material';"});
+  w.resourceDeposits[0].type='subsequent change';
+  const self=host.context(w,a),peer=host.context(w,b);
+  assert.equal(self.lastExecution.effects[0].before,original);
+  assert.equal(self.lastExecution.effects[0].after,'new material');
+  assert.equal(peer.lastExecution,undefined);
+  assert.equal(peer.sharedCode[0].effects[0].after,'new material');
+  assert.equal(peer.currentWorld.resourceDeposits[0].type,'subsequent change');
+  assert.equal(self.currentWorld.environment.temperatureC,w.environment.temperatureC);
+  assert.equal(publicWorld(w).programmableAge.firstExecution.revision,1);
+});

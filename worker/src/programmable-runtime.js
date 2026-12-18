@@ -42,6 +42,8 @@ function sample(world,path){
     value=value[key];
   }
   if(typeof value==='number'||typeof value==='boolean'||value===null)return value;
+  if(path.length===3&&path[0]==='resourceDeposits'&&path[2]==='type'&&typeof value==='string')
+    return value.slice(0,64);
   return Array.isArray(value)?'array ('+value.length+')':typeof value;
 }
 
@@ -72,7 +74,8 @@ function sharedCode(age){
     const wrapped=module.startsWith(BODY_START)&&module.endsWith(BODY_END);
     const authored=wrapped?module.slice(BODY_START.length,-BODY_END.length):module;
     examples.push({author:v.authorId,path:file.path,revision:v.revision,format:wrapped?'body':'source',
-      source:authored.slice(0,700),changes:release.changes.slice(0,6)});
+      source:authored.slice(0,700),changes:release.changes.slice(0,10),
+      effects:release.effects?.slice(0,4)});
   }
   return examples;
 }
@@ -144,20 +147,23 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
 
   function context(world,actor){
     const age=world.programmableAge,project=age?.projects[actor.id];
+    const {index,local}=localState(world,actor.id);
+    const previous=age?.releases?.findLast(r=>r.actorId===actor.id&&r.firstExecutionWorldMinute!=null);
     const lastAttempt=world.runtime?.developmentAttempts?.find(item=>item.actorId===actor.id);
     const facts=(actor.plans||[]).slice(-5).map(plan=>({status:plan.status,activity:plan.affordanceFamily,
       actions:plan.actions?.slice(-5).map(action=>action.type)}));
     return {
-      actor:{id:actor.id,index:world.citizens.indexOf(actor),
+      actor:{id:actor.id,index,
         developmentNotes:typeof actor.cognition?.developmentNotes==='string'?actor.cognition.developmentNotes.slice(0,1200):undefined,
         body:{hydration:actor.body.hydration,calories:actor.body.calories,health:actor.body.health},
         position:{x:actor.position.x,y:actor.position.y},curiosity:actor.psychology.curiosity,
-        traits:readWorldPages(world,[{path:['citizens',world.citizens.indexOf(actor),'psychology'],start:0,limit:12}])[0]
-          .entries?.filter(e=>typeof e.value==='number').map(e=>[e.key,e.value]),
+        psychology:local.citizens[index]?.psychology,skills:local.citizens[index]?.skills,
         recentWork:facts},
+      lastExecution:previous?{minute:previous.firstExecutionWorldMinute,revision:previous.revision,
+        changes:previous.changes?.slice(0,10),effects:previous.effects?.slice(0,8)}:undefined,
+      currentWorld:{environment:local.environment,resourceDeposits:local.resourceDeposits},
       sharedCode:sharedCode(age),
       availableWorldKeys:readWorldPages(world,[{path:[],start:0,limit:24}])[0].entries.map(e=>e.key),
-      conditions:{temperature:world.environment.temperatureC,precipitation:world.environment.precipitation},
       revision:age?.revision??0,sourceRevision,minute:world.clock.worldMinute,
       discovered:Boolean(age),
       ...(lastAttempt?{lastAttempt}:{}),
