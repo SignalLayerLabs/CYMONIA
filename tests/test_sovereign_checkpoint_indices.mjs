@@ -251,3 +251,25 @@ test('canonical checkpoints write a shared physical page and bin only once',asyn
   assert.equal(restored.world.citizens[0].knowledge[0].provenance[0].eventId,'source:a');
   assert.equal(restored.world.citizens[1].knowledge[0].provenance[0].eventId,'source:b');
 });
+
+test('restored numeric runs retain exact order across random reads, sparse changes and dense rewrites',async t=>{
+  const count=5000;
+  const {storage,instance}=await fixture(t,{count,citizens:1});
+  const original=knowledgeStorage(instance.world.citizens[0].knowledge);
+  const {instance:next}=await wake(storage);
+  const store=knowledgeStorage(next.world.citizens[0].knowledge);
+  assert.ok(next.knowledgeArchive.stats().logicalIndexBytes<count,'contiguous page indices should use less than one byte per record');
+  for(const field of ['rows','offsets','sourceCounts']){
+    const column=store[field],expected=Array.from(original[field]);
+    for(let i=0;i<count;i++){
+      const index=i*4999%count;
+      assert.equal(column[index],expected[index]);
+    }
+    column[3]=expected[3]=70001;
+    column.push(0x1000001);expected.push(0x1000001);
+    assert.deepEqual(knowledgeColumnBatch(column)(0,column.length),expected);
+    for(let i=0;i<130;i++)column[i*29]=expected[i*29]=i+256;
+    assert.deepEqual(JSON.parse(JSON.stringify(column)),expected);
+    assert.throws(()=>{column[3]=-1;},/index_value_invalid/);
+  }
+});

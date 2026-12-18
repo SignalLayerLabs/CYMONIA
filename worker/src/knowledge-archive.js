@@ -89,24 +89,88 @@ function indexColumn(source=[],boolean=false,minimumBytes=2,encode=null){
   for(let i=0;i<length;i++)write(i,encode?encode(source[i],i):source[i]);
   const batch=(start,end)=>boolean||high?Array.from({length:end-start},(_,i)=>read(start+i)):
     Array.from(data.subarray(start,end));
-  const column=new Proxy([],{
-    get(target,key,receiver){if(key==='length')return length;
-      if(key==='toJSON')return ()=>batch(0,length);
-      if(numeric(key)){const index=Number(key);return index<length?read(index):undefined;}
-      return Reflect.get(target,key,receiver);},
-    has(target,key){return numeric(key)?Number(key)<length:Reflect.has(target,key);},
-    ownKeys(){return Array.from({length},(_,i)=>String(i)).concat('length');},
-    getOwnPropertyDescriptor(target,key){return numeric(key)&&Number(key)<length?
-      {value:undefined,writable:true,enumerable:true,configurable:true}:Reflect.getOwnPropertyDescriptor(target,key);},
-    set(target,key,value){
-      if(key==='length'){if(value!==length)throw new Error('knowledge_index_length_mutation');return true;}
-      if(!numeric(key))throw new Error('knowledge_index_mutation');
-      const index=Number(key);write(index,value);length=Math.max(length,index+1);return true;
-    }
-  });
+  const column=numericArray(()=>length,read,(index,value)=>{
+    write(index,value);length=Math.max(length,index+1);
+  },batch);
   columnStorage.set(column,{batch,bytes:()=>data.byteLength+(high?.byteLength||0),
     read:index=>index<length?read(index):undefined,
     includes:(value,fromIndex)=>indexOf(value,fromIndex)!==-1,indexOf});
+  return column;
+}
+
+function numericArray(size,read,write,batch){
+  return new Proxy([],{
+    get(target,key,receiver){if(key==='length')return size();
+      if(key==='toJSON')return ()=>batch(0,size());
+      if(numeric(key)){const index=Number(key);return index<size()?read(index):undefined;}
+      return Reflect.get(target,key,receiver);},
+    has(target,key){return numeric(key)?Number(key)<size():Reflect.has(target,key);},
+    ownKeys(){return Array.from({length:size()},(_,i)=>String(i)).concat('length');},
+    getOwnPropertyDescriptor(target,key){return numeric(key)&&Number(key)<size()?
+      {value:undefined,writable:true,enumerable:true,configurable:true}:Reflect.getOwnPropertyDescriptor(target,key);},
+    set(target,key,value){
+      if(key==='length'){if(value!==size())throw new Error('knowledge_index_length_mutation');return true;}
+      if(!numeric(key))throw new Error('knowledge_index_mutation');
+      const index=Number(key);write(index,value);return true;
+    }
+  });
+}
+
+// Most restored records are consecutive offsets on the same page. Store the
+// starts of these runs, retaining the original order and exact numeric values.
+// Pass only the compact representation to the long-lived proxy closures.
+function restoredColumn(source,width,step){
+  if(source.length<MIN_BASE_RECORDS)return indexColumn(source,false,width);
+  const runs=[];
+  for(let i=0;i<source.length;i++){
+    const value=source[i];
+    if(!Number.isSafeInteger(value)||value<0||value>=0xffffffff)
+      throw new Error('knowledge_index_value_invalid');
+    if(i===0||value!==source[i-1]+step)runs.push(i,value);
+    if(runs.length*4>=source.length*width*.75)return indexColumn(source,false,width);
+  }
+  return runColumn(Uint32Array.from(runs),source.length,width,step);
+}
+
+function runColumn(runs,length,width,step){
+  let cursor=0,dense=null;
+  const changed=new Map();
+  function read(index){
+    if(index>=length)return undefined;
+    if(dense)return dense[index];
+    const replacement=changed.get(index);
+    if(replacement!==undefined)return replacement;
+    const next=cursor+2;
+    if(index<runs[cursor]||(next<runs.length&&index>=runs[next])){
+      // Sequential scans usually need only the adjacent run.
+      if(index>=runs[next]&&(next+2===runs.length||index<runs[next+2]))cursor=next;
+      else{
+        let lo=0,hi=runs.length/2;
+        while(lo+1<hi){
+          const mid=(lo+hi)>>>1;
+          if(runs[2*mid]<=index)lo=mid;else hi=mid;
+        }
+        cursor=lo*2;
+      }
+    }
+    return runs[cursor+1]+(index-runs[cursor])*step;
+  }
+  const batch=(start,end)=>Array.from({length:end-start},(_,i)=>read(start+i));
+  function write(index,value){
+    if(!Number.isSafeInteger(value)||value<0||value>=0xffffffff)
+      throw new Error('knowledge_index_value_invalid');
+    // Keep ordinary edits and appends sparse. A heavily rewritten column
+    // returns to the bounded adaptive representation used by fresh records.
+    if(!dense&&(index>length||changed.size>=length/64)){
+      dense=indexColumn(batch(0,length),false,width);
+      changed.clear();runs=null;
+    }
+    if(dense)dense[index]=value;
+    else changed.set(index,value);
+    length=Math.max(length,index+1);
+  }
+  const column=numericArray(()=>length,read,write,batch);
+  columnStorage.set(column,{read,batch,bytes:()=>dense?columnStorage.get(dense).bytes():runs.byteLength+changed.size*64});
   return column;
 }
 
@@ -748,7 +812,7 @@ export class KnowledgeArchive {
       if(!prior){
         const EndColumn=rawBytes<65536&&ends?.every(end=>Number.isSafeInteger(end)&&end>=0&&end<=0xffff)
           ?Uint16Array:Uint32Array;
-        this.pages.set(id,{binId,offset,length,rawBytes,checksum,ends:ends?new EndColumn(ends):null,endsChecksum,
+        this.pages.set(id,{binId:bin.id,offset,length,rawBytes,checksum,ends:ends?new EndColumn(ends):null,endsChecksum,
           conceptAliases:new Uint16Array(count),activeBits:new Uint8Array(activeBits)});
         this.pageRefs.set(id,0);this.pageCounts.set(id,count);}
       this.nextPageId=Math.max(this.nextPageId,id+1);
@@ -758,9 +822,9 @@ export class KnowledgeArchive {
     store.concepts=new SharedStringColumn(this,saved.concepts);
     store.conceptMembership=null;
     store.entities=new SharedStringColumn(this,saved.entities);
-    store.rows=indexColumn(saved.rows);
-    store.offsets=indexColumn(saved.offsets,false,1);
-    store.sourceCounts=indexColumn(saved.sourceCounts,false,1);
+    store.rows=restoredColumn(saved.rows,2,0);
+    store.offsets=restoredColumn(saved.offsets,1,1);
+    store.sourceCounts=restoredColumn(saved.sourceCounts,1,0);
     store.active=indexColumn(saved.active,true);
     store.fallbackIds=new Map(saved.fallbackIds.map(([index,id])=>[index,this.internIndexString(id)]));
     for(let i=0;i<n;i++){
