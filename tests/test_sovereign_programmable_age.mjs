@@ -591,3 +591,82 @@ test('a guest can run a native function on detached records without exposing pri
   await runtime.turn(world,actor,{action:'test',revision:1,path,reads:[{path:['large'],copy:true}]});
   assert.match(world.programmableAge.projects[actor.id].feedback,/smaller record/);
 });
+
+test('one turn can write and execute a native experiment with a durable receipt and shared source',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),w=instance.world,[a,b]=w.citizens;
+  host.discover(w,a);
+  const old=w.citizens[0].psychology.curiosity;
+  const path=['citizens',0,'psychology','curiosity'];
+  const body=`const next=Math.pow(views[0].value,2);
+    return {baseline:true,edits:[{path:views[0].path,value:next},{path:['newBranch'],value:{n:next}}]};`;
+  await host.turn(w,a,{action:'run',goal:'Study nonlinear curiosity',reads:[{path}],revision:0,body});
+  assert.equal(w.citizens[0].psychology.curiosity,old**2);
+  assert.equal(w.newBranch.n,old**2);
+  assert.equal(w.programmableAge.installation,null);
+  assert.equal(w.programmableAge.releases.at(-1).type,'WORLD_PROGRAM_RAN');
+  assert.deepEqual(w.programmableAge.releases.at(-1).changes,['citizens.0.psychology.curiosity','newBranch']);
+  assert.ok(host.context(w,b).sharedCode[0].source.includes('Math.pow'));
+  await instance.persist({forceSeal:true});
+  const {instance:again}=await wake(storage),after=again.world;
+  assert.equal(after.newBranch.n,old**2);
+  assert.equal(publicWorld(after).programmableAge.releases.at(-1).effects[0].after,old**2);
+  assert.ok(verifyLedger(after));
+});
+
+test('native publication keeps a failed draft for repair, checks base revisions and runs the corrected module',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),[a,b]=w.citizens;
+  host.discover(w,a);
+  await host.turn(w,a,{action:'publish',revision:0,goal:'Change recurrence',body:'const broken = ;'});
+  assert.equal(w.programmableAge.installation,null);
+  assert.equal(w.programmableAge.revision,1);
+  assert.match(host.context(w,a).project.files[0].text,/broken/);
+  const body="return {baseline:true,edits:[{path:['cycle'],value:frame.to*2}]};";
+  await host.turn(w,b,{action:'publish',revision:0,goal:'My work',body});
+  assert.equal(w.programmableAge.revision,1);
+  await host.turn(w,a,{action:'publish',revision:1,body});
+  assert.equal(w.programmableAge.installation.revision,2);
+  assert.equal(w.cycle,undefined);
+  await host.applyWorld(w,0,3,await host.prepareWorld(w,0,3));
+  assert.equal(w.cycle,6);
+  assert.equal(publicWorld(w).programmableAge.installation.effects[0].after,6);
+  await host.turn(w,b,{action:'run',revision:2,body:"return {baseline:true,edits:[{path:['cycle'],value:0},{path:['runtime'],value:{}}]};"});
+  assert.equal(w.cycle,6);
+  assert.equal(w.programmableAge.installation.revision,2);
+  assert.equal(w.programmableAge.journal.at(-1).type,'SOFTWARE_FAILED');
+});
+
+test('development rotates between checkpoints, shares executable work and rebases only with author input',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const pending=[],contexts=[];
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',AUTONOMOUS_WORKERS_AI:'false',
+    AI:{run:async(model,{messages})=>{
+      const context=JSON.parse(messages[1].content);
+      contexts.push(context);
+      const body="return {baseline:true,edits:[{path:['discoveredField'],value:revision}]};";
+      return {response:{action:'run',goal:'My goal',body},usage:{prompt_tokens:1600,completion_tokens:100}};
+    }}});
+  instance.ctx.waitUntil=work=>pending.push(work);
+  instance.programmableHost=async()=>host;
+  const w=instance.world,[a,b]=w.citizens;
+  host.discover(w,a);
+  const saved=instance.lastPersistedWorldMinute;
+  await instance.tick(30,360,{deferCheckpoint:true});
+  await Promise.all(pending);
+  await instance.processDevelopment();
+  assert.equal(w.discoveredField,1);
+  assert.equal(instance.lastPersistedWorldMinute,saved);
+  assert.equal(contexts.length,1);
+  assert.equal(contexts[0].actor.id,a.id);
+  w.clock.worldMinute+=24;
+  await instance.processDevelopment();
+  await Promise.all(pending);
+  assert.equal(contexts[1].actor.id,b.id);
+  assert.equal(contexts[1].sharedCode[0].author,a.id);
+  assert.equal(contexts[1].projects,undefined);
+  await host.turn(w,a,edit(1,'/workspace/other.js','export const other=1;'));
+  await instance.processDevelopment();
+  assert.equal(w.programmableAge.revision,2);
+  assert.match(w.programmableAge.projects[b.id].feedback,/Workspace changed/);
+  assert.equal(w.discoveredField,1);
+});

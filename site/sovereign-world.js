@@ -462,6 +462,7 @@ function locateMyAvatar({follow=false,inspect=false}={}){
   toast(follow?'Following your Citizen':'Located your Citizen');return true;
 }
 const DEVELOPMENT_EVENTS={
+  WORLD_PROGRAM_RAN:'Executed a one-time program',
   SOFTWARE_PROJECT_OPENED:'Opened a project',SOFTWARE_SOURCE_READ:'Studied source',
   SOFTWARE_WORLD_INSPECTED:'Inspected world state',SOFTWARE_COMMITTED:'Committed source',SOFTWARE_TEST_PASSED:'Executed a passing test',
   SOFTWARE_FAILED:'Development failed',WORLD_RULE_INSTALLED:'Installed a world rule',
@@ -474,9 +475,21 @@ function renderProgrammableAge(){
   const rule=age.installation,projects=age.projects||[],files=age.files||[],versions=age.versions||[],releases=age.releases||[],events=age.journal||[];
   const label=id=>esc(citizenLabel(id));
   const sourceButton=(path,hash)=>`<button class="tag" data-age-hash="${esc(hash)}" data-age-path="${esc(path)}">${esc(path)}</button>`;
+  const effects=release=>(release.effects||[]).map(effect=>
+    `<div class="age-delta"><code>${esc(effect.path)}</code> <span>${esc(String(effect.before))} → <b>${esc(String(effect.after))}</b></span></div>`).join('');
+  const executions=[...releases].reverse().filter(r=>r.firstExecutionWorldMinute!=null);
+  const recent=executions.slice(0,4).map(r=>`<article class="age-execution">
+    <small>${label(r.actorId)} · ${esc(dateLabel(r.firstExecutionWorldMinute))} · revision ${Number(r.revision)}</small>
+    ${r.goal?`<strong>${esc(r.goal)}</strong>`:''}
+    ${r.hash?sourceButton(r.path,r.hash):''}
+    ${r.effects?.length?`<small>Sampled writes · minute ${Number(r.effectMinute??r.firstExecutionWorldMinute)}</small>${effects(r)}`:
+      `<small>${r.changes?.length?'Changed '+esc(r.changes.join(', ')):'No field changes on first execution'}</small>`}
+  </article>`).join('');
   out.innerHTML=`
     <p>${label(age.discovered.actorId)} discovered programmable source · ${esc(dateLabel(age.discovered.worldMinute))}</p>
+    ${recent?'<h3>What changed</h3>'+recent:''}
     <h3>Active world rule</h3>
+    ${rule?.effects?.length?`<small>Latest sampled writes · minute ${Number(rule.effectMinute)}</small>${effects(rule)}`:''}
     ${age.time&&rule?.scope==='world'?`<p>Program clock · minute ${Number(age.time.minute)+((Number(state.world.clock.worldMinute)-Number(age.time.anchor))*Number(age.time.rate))} · rate ${Number(age.time.rate)}×</p>`:''}
     ${rule?`<p><code>${esc(rule.path)}</code> · ${rule.scope==='world'?'World kernel':'Climate'} · revision ${Number(rule.revision)} · ${label(rule.actorId)}</p>
       <p>${rule.fault?esc(rule.fault):`${Number(rule.applied||0)} executions${rule.changes?.length?' · first changed '+esc(rule.changes.join(', ')):''}`}</p>`:'<p>No world rule installed.</p>'}

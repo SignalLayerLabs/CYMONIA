@@ -33,6 +33,41 @@ function researchContext(world,project){
   catch{return {inspectionError:'Inspection unavailable. Choose a smaller or different window.'};}
 }
 
+// Receipts describe actual writes. Avoid copying object graphs, source text or
+// private memories into public history, even when a whole collection changes.
+function sample(world,path){
+  let value=world;
+  for(const key of path){
+    if(value===null||typeof value!=='object'||!Object.hasOwn(value,key))return 'absent';
+    value=value[key];
+  }
+  if(typeof value==='number'||typeof value==='boolean'||value===null)return value;
+  return Array.isArray(value)?'array ('+value.length+')':typeof value;
+}
+
+function trackEffects(world,edits){
+  const paths=edits.slice(0,8).map(edit=>edit.path);
+  const before=paths.map(path=>sample(world,path));
+  return ()=>paths.map((path,i)=>({path:path.join('.').slice(0,160),before:before[i],after:sample(world,path)}))
+    .filter(item=>item.before!==item.after);
+}
+
+function sharedCode(age){
+  // Show different authors' executable work rather than echoing research goals.
+  const examples=[],seen=new Set();
+  for(let i=(age?.versions.length??0)-1;i>=0&&examples.length<2;i--){
+    const v=age.versions[i];
+    if(seen.has(v.authorId))continue;
+    const file=v.changes.find(c=>c.hash&&age.files[c.path]===c.hash);
+    if(!file)continue;
+    seen.add(v.authorId);
+    const release=age.releases?.findLast(r=>r.revision===v.revision);
+    examples.push({author:v.authorId,path:file.path,revision:v.revision,
+      source:age.sources[file.hash].slice(0,700),changes:release?.changes?.slice(0,6),fault:release?.fault});
+  }
+  return examples;
+}
+
 function worldInput(world,from,to,reads,sourceFiles,sourceReads=[]){
   const time=world.programmableAge.time;
   const minute=time?time.minute+(from-time.anchor)*time.rate:from;
@@ -81,12 +116,17 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     const age=world.programmableAge,project=age?.projects[actor.id];
     const lastAttempt=world.runtime?.developmentAttempts?.find(item=>item.actorId===actor.id);
     const facts=(actor.plans||[]).slice(-5).map(plan=>({status:plan.status,activity:plan.affordanceFamily,
-      actions:plan.actions?.map(action=>action.type)}));
+      actions:plan.actions?.slice(-5).map(action=>action.type)}));
     return {
       actor:{id:actor.id,index:world.citizens.indexOf(actor),
         developmentNotes:typeof actor.cognition?.developmentNotes==='string'?actor.cognition.developmentNotes.slice(0,1200):undefined,
         body:{hydration:actor.body.hydration,calories:actor.body.calories,health:actor.body.health},
-        position:actor.position,curiosity:actor.psychology.curiosity,recentWork:facts},
+        position:{x:actor.position.x,y:actor.position.y},curiosity:actor.psychology.curiosity,
+        traits:readWorldPages(world,[{path:['citizens',world.citizens.indexOf(actor),'psychology'],start:0,limit:12}])[0]
+          .entries?.filter(e=>typeof e.value==='number').map(e=>[e.key,e.value]),
+        recentWork:facts},
+      sharedCode:sharedCode(age),
+      roots:readWorldPages(world,[{path:[],start:0,limit:24}])[0].entries.map(e=>e.key),
       conditions:{temperature:world.environment.temperatureC,precipitation:world.environment.precipitation},
       revision:age?.revision??0,sourceRevision,minute:world.clock.worldMinute,
       discovered:Boolean(age),
@@ -175,6 +215,18 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
           recordDevelopment(world,actor,'SOFTWARE_SOURCE_READ',{path,start,column});
           break;
         }
+        case 'run':
+        case 'publish': {
+          path=decision.path??('/workspace/author-'+hash32(actor.id).toString(16)+'.js');
+          if(typeof decision.body!=='string'&&typeof decision.source!=='string')
+            throw new Error('Provide a JavaScript function body or full module source');
+          const source=typeof decision.source==='string'?decision.source:
+            'export function stepWorld({frame,views,realm,sources,revision}) {\n'+decision.body+'\n}';
+          const version=await writeWorldFiles(world,actor,decision.revision,[{path,source}],'editor',sourceFiles);
+          project.opened=[{path,start:1,column:0}];
+          return turn(world,actor,{action:decision.action==='run'?'execute':'install',scope:'world',
+            revision:version.revision,path,reads:decision.reads,sourceReads:decision.sourceReads});
+        }
         case 'edit': {
           const version=await writeWorldFiles(world,actor,decision.revision,decision.edits,'editor',sourceFiles);
           feedback(project,`Saved workspace revision ${version.revision}`);
@@ -182,6 +234,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
             path:decision.install.path,reads:decision.install.reads,sourceReads:decision.install.sourceReads});
           break;
         }
+        case 'execute':
         case 'test':
         case 'install': {
           path=guestPath(decision.path);
@@ -198,15 +251,30 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
           const value=await run(world,path,scope==='world'?'stepWorld':'step',input,installedFiles,sourceFiles,sourceImports);
           if(age.revision!==revision)throw new Error('Workspace changed during the test');
           const result=scope==='world'?normalizeWorldResult(value):validateRealmResult(input,value);
-          const tested=scope==='world'?applyWorldEdits(world,result.edits,{preview:true}).length:null;
+          const trial=scope==='world'?applyWorldEdits(world,result.edits,{preview:true}):null;
           recordDevelopment(world,actor,'SOFTWARE_TEST_PASSED',{path,revision:age.revision,component:scope});
+          if(decision.action==='execute'){
+            if(scope!=='world'||!result.baseline||result.time!==undefined||result.software||
+              result.realm!==undefined||result.reads||result.sourceReads)
+              throw new Error('A single run returns {baseline:true,edits}. Use install for persistent frame controls.');
+            const observe=trackEffects(world,result.edits);
+            // Validate and reserve the historical receipt before publishing
+            // any effects. No asynchronous work can split this transaction.
+            const changes=trial;
+            const release=recordWorldRelease(world,actor,'WORLD_PROGRAM_RAN',
+              {path,revision,goal:project.goal,hash:age.files[path],component:'world',changes,firstExecutionWorldMinute:from});
+            applyWorldEdits(world,result.edits);
+            release.effects=observe();
+            feedback(project,'Executed revision '+revision+'. Changed '+(changes.join(', ')||'no fields'));
+            return true;
+          }
           if(decision.action==='install'){
-            const release=recordWorldRelease(world,actor,'WORLD_RULE_INSTALLED',{path,revision:age.revision,component:scope});
+            const release=recordWorldRelease(world,actor,'WORLD_RULE_INSTALLED',{path,revision:age.revision,component:scope,goal:project.goal,hash:age.files[path]});
             age.installation={path,revision:age.revision,files:{...age.files},actorId:actor.id,worldMinute:world.clock.worldMinute,
               releaseId:release.eventId,sourceRevision,sourceImports,scope,reads,sourceReads,applied:0,changes:[],fault:null};
           }
           feedback(project,scope==='world'
-            ?`World test passed at revision ${age.revision}. ${tested} edits accepted in the trial frame.`
+            ?`World test passed at revision ${age.revision}. ${trial.length} edits accepted in the trial frame.`
             :`Test passed at revision ${age.revision}. Environment temperature ${result.environment.temperatureC}.`);
           break;
         }
@@ -305,8 +373,16 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     if(prepared.error){recordFault(world,installation,to,prepared.error);return false;}
     const {result,sourceImports}=prepared;
     let changes;
+    const observe=trackEffects(world,result.edits);
     try{changes=applyWorldEdits(world,result.edits);}
     catch(error){recordFault(world,installation,to,error);return false;}
+    const effects=observe();
+    if(effects.length){
+      installation.effects=effects;
+      installation.effectMinute=to;
+      const release=age.releases?.find(r=>r.eventId===installation.releaseId);
+      if(release&&!release.effects){release.effects=effects;release.effectMinute=to;}
+    }
     if(sourceImports)installation.sourceImports=sourceImports;
     if(result.reads)installation.reads=result.reads;
     if(result.sourceReads)installation.sourceReads=result.sourceReads;

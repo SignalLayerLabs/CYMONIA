@@ -68,3 +68,9 @@
 .age-content p{margin:.45rem 0;overflow-wrap:anywhere}
 .age-content pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:#282719;color:#f2ecd4}
 .age-content .tag{margin:.125rem}
+.age-execution{padding:10px 12px;margin:.5rem 0;border-left:3px solid #81602b;background:#68451b0d;overflow-wrap:anywhere}
+.age-execution strong{display:block;margin:.25rem 0}
+.age-delta{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.2rem .7rem;padding:.3rem 0;border-bottom:1px solid #76562b38}
+.age-delta code{overflow-wrap:anywhere;min-width:0}
+.age-delta span{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.age-delta b{color:#31562e}

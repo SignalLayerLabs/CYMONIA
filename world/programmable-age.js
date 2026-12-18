@@ -113,6 +113,7 @@ export function publicProgrammableAge(world){
   return {discovered:age.discovered,revision:age.revision,installation:installation?{
     path:installation.path,revision:installation.revision,actorId:installation.actorId,worldMinute:installation.worldMinute,
     scope:installation.scope||'environment',applied:installation.applied||0,changes:installation.changes||[],fault:installation.fault||null,
+    effects:installation.effects,effectMinute:installation.effectMinute,
     lastChanges:installation.lastChanges,lastExecutionWorldMinute:installation.lastExecutionWorldMinute??null,replacesSimulation:installation.replacesSimulation===true,
   }:null,
   projects:Object.values(age.projects).sort((a,b)=>b.worldMinute-a.worldMinute).slice(0,24).map(p=>({

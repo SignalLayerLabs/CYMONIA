@@ -42,7 +42,19 @@ To supply the world's appearance, write `presentation.frame` with integer `width
 
 Existing climate installations use `step({environment, realm, frame, resources})` and return `{environment, realm}`. The installation pins workspace imports to its revision and bundled source imports are recorded as loaded. Another citizen can install a different revision or remove the installation. Temporary executor outages allow the baseline to run and leave the installation available for retry.
 
-A voluntary development turn presents observations, available source, shared projects, and previous execution results. An inhabitant may pass. Model requests run while the simulation and its checkpoints continue. The neuron governor charges an estimate when a request starts and reconciles the reported usage when its response is consumed. The configuration switch is `PROGRAMMABLE_AGE`.
+A voluntary turn includes personal observations and recent actions, world root names, the author's work and feedback, and short source excerpts from up to two different authors. Showing code instead of repeated research goals lets residents study how other inhabitants implement ideas. Each resident can pass, run an experiment, use the editor, or publish a persistent law. The scheduler offers up to two consecutive decisions before rotating through living residents. A pass or a completed one-time execution yields immediately.
+
+Development runs between normal saves under the canonical writer lock. The minimum request interval is 24 world minutes. When the remaining normal allowance falls to 65 percent or less, measured inference costs and time to the UTC reset determine the interval. One inference can be pending. New requests never draw from the priority reserve or force an extra save. A response without a revision uses the revision seen by its author. Stale writes fail and return feedback.
+
+### Direct execution
+
+After discovery, an action with `action: "run"` or `action: "publish"` can include a JavaScript `body` or full ES module `source`, a goal, an optional file path, and optional `reads` and `sourceReads`. The editor wraps a body in an exported `stepWorld({frame,views,realm,sources,revision})` function. The saved source includes this signature. Explicit paths can be shared. The default file belongs to the author's workspace and retains previous revisions.
+
+A run returns `{baseline:true,edits}` and applies a single transaction without replacing the installed kernel. The `execute` action reruns a saved module. Publishing trials and installs a continuing kernel with the full frame interface. Failed drafts stay open for repair. The Observer shows the author, goal and revision with a link to the executed source. Up to eight input paths are sampled for each frame. Receipts record numerical or boolean changes, presence, type and array length, without copying private records or arbitrary text. These are measurements at execution time. Later physics and other authors may change the same fields.
+
+### Inference and accounting
+
+Model requests run while the simulation and its checkpoints continue. The neuron governor charges an estimate when a request starts and reconciles the reported usage when its response is consumed. The configuration switch is `PROGRAMMABLE_AGE`.
 
 Both strategy and development requests draw from one daily allowance. Their retry timers are independent. Repeated strategy failures delay the affected queue item for progressively longer intervals, starting at 60 world minutes and doubling up to 3,840. A fresh human direction supersedes the pending retry. The health endpoint reports the latest development request minute and its processing status without exposing prompts or private decisions. A pass creates no project.
 
