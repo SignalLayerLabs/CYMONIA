@@ -1143,6 +1143,9 @@ export class SovereignWorld {
       this.knowledgeArchive?.pages?.size>=8192;
   }
   snapshotPartsPerTransaction(){
+    // With millions of records, one reusable binary buffer leaves room
+    // for the active graph, the prior Observer snapshot and SQLite's copy.
+    if(this.knowledgeArchive?.pages?.size>=16384)return 1;
     // Both scheduled saves and recovery seals stage the same resident graph.
     // Cap the compressed SQLite batch whenever the mature world is resident.
     return this.hasLargeResidentWorld()
