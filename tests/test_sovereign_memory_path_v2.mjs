@@ -242,3 +242,16 @@ test('mature episodic windows keep the complete cognition input and leave learne
   assert.equal(citizen.knowledge.length,4096);
   assert.equal(citizen.knowledge[0].concept,'learned:0');
 });
+
+test('large escaped strings are sealed exactly without allocating their full JSON literal',async t=>{
+  const note=('x'.repeat(32767)+'🌍"\n\\').repeat(8)+'\ud800';
+  const world={worldId:'strings',clock:{worldMinute:42},ledgerHead:'seal',note};
+  const expected=JSON.stringify(world),stringify=JSON.stringify;
+  t.mock.method(JSON,'stringify',(value,...args)=>{
+    if(typeof value==='string')assert.ok(value.length<=32768);
+    return stringify(value,...args);
+  });
+  const result=await encodeWorldSnapshotParts(world,{sealDue:true,binaryParts:true});
+  assert.equal(result.stateSha256,createHash('sha256').update(expected).digest('hex'));
+  assert.equal((await decodeWorldSnapshot(result.parts)).note,note);
+});
