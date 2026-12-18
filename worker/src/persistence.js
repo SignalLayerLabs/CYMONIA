@@ -109,6 +109,18 @@ function* worldJsonRecords(value,ancestors=new Set(),key='',packedKnowledge=fals
     yield ']';return;
   }
   if(value&&typeof value.toJSON==='function')value=value.toJSON(key);
+  if(typeof value==='string'&&value.length>32768){
+    // The already compressed Observer snapshot is a multi-megabyte base64
+    // string. Keep JSON escaping bounded even for other long Unicode values.
+    yield '"';
+    for(let start=0;start<value.length;){
+      let end=Math.min(start+32768,value.length);
+      if(end<value.length&&value.charCodeAt(end-1)>=0xd800&&value.charCodeAt(end-1)<=0xdbff)end--;
+      yield JSON.stringify(value.slice(start,end)).slice(1,-1);
+      start=end;
+    }
+    yield '"';return;
+  }
   if(!value||typeof value!=='object'){yield JSON.stringify(value)??'null';return;}
   if(isSmallJsonRecord(value)){yield JSON.stringify(value);return;}
   if(ancestors.has(value))throw new TypeError('Circular snapshot JSON');
@@ -420,11 +432,34 @@ export async function decodeWorldSnapshot(encoded,{onArrayItem=null,onPublicSnap
   return decodeWorldJsonStream(snapshotJsonStream(encoded),{onArrayItem,onPublicSnapshot});
 }
 
+// Each entity is parsed in isolation. Reuse repeated immutable IDs, names
+// and symbols across the graph while leaving all mutable records independent.
+// A fixed-size direct-mapped cache avoids growing a second world directory.
+function residentStrings(){
+  const slots=new Array(32768);
+  function share(record,depth=0){
+    if(!record||typeof record!=='object'||depth>48)return;
+    for(const key in record){
+      if(!Object.hasOwn(record,key)||key==='knowledge'||key==='knownEntityIds')continue;
+      const value=record[key];
+      if(typeof value==='string'){
+        if(value.length<2||value.length>256)continue;
+        let hash=2166136261;
+        for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),16777619);
+        const slot=hash&32767;
+        if(slots[slot]===value)record[key]=slots[slot];
+        else slots[slot]=value;
+      }else if(value&&typeof value==='object')share(value,depth+1);
+    }
+  }
+  return share;
+}
+
 async function decodeWorldJsonStream(stream,{onArrayItem=null,onPublicSnapshot=null,discardArrayItems=false,publicView=false}={}){
   // Parse root arrays one entity at a time. A cold wake must never retain the
   // full private JSON string alongside the hydrated canonical object graph.
   const reader=stream.pipeThrough(new TextDecoderStream()).getReader();
-  const world={};
+  const world={},share=onArrayItem&&!discardArrayItems?residentStrings():null;
   let mode='start',key=null,array=null,parts=[],depth=0,quoted=false,escaped=false,indexStrings=null,publicSnapshot=null,hasPublicSnapshot=false;
   const fail=()=>{throw new SyntaxError('Invalid snapshot JSON');};
   function finishToken(){
@@ -454,6 +489,7 @@ async function decodeWorldJsonStream(stream,{onArrayItem=null,onPublicSnapshot=n
             }else{
               const item=finishToken();
               if(array){
+                share?.(item);
                 if(key==='citizens')restoreCitizenIndices(item,indexStrings);
                 const processed=onArrayItem?onArrayItem(key,item):item;
                 const value=processed&&typeof processed.then==='function'?await processed:processed;

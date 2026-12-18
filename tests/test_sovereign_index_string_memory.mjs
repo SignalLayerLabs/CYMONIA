@@ -54,3 +54,20 @@ test('actual repeated physical-ID shapes retain substantially less heap when sha
   const {unshared,shared}=JSON.parse(probe.stdout);
   assert.ok(shared<unshared*.5,`repeated IDs must not retain one allocation per record: ${probe.stdout}`);
 });
+
+test('block-packed string IDs survive lookup growth, Unicode boundaries and repeated releases',()=>{
+  const archive=new KnowledgeArchive(null);
+  const ids=['','a','a\ud800','\udc00b','🪐','Ω','κόσμος'];
+  for(let i=0;i<5500;i++)ids.push('entity:'+i);
+  const codes=ids.map(id=>archive.stringCode(id));
+  archive.releaseRestoreAliases();
+  assert.equal(archive.columnStrings.at(0),null);
+  assert.equal(archive.columnStrings.at(1),undefined);
+  assert.ok(archive.columnStrings.tail.length<512);
+  for(let i=0;i<6000;i++)archive.stringCode('extra:'+i);
+  archive.releaseReadCaches({dropLookupIndexes:true});
+  for(let i=0;i<ids.length;i++){
+    assert.equal(archive.stringCode(ids[i]),codes[i]);
+    assert.equal(archive.columnStrings.at(codes[i]),ids[i]);
+  }
+});

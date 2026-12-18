@@ -191,6 +191,43 @@ export function checkpointColumn(length,at){
 // The two largest logical columns contain many references to the same
 // immutable strings. Keep ownership and ordering private in each column,
 // while keeping a shared string dictionary for the live archive.
+// Store the canonical string dictionary in blocks after restore. The lookup
+// table retains the original numeric IDs. Offsets count UTF-16 code units,
+// preserving even empty strings, supplementary characters and lone surrogates.
+class ArchiveStrings {
+  constructor(){
+    this.blocks=[];
+    this.tail=[];
+    this.length=2; // null and undefined
+  }
+  push(value){
+    this.tail.push(value);
+    this.length++;
+  }
+  at(index){
+    if(index===0)return null;
+    if(index===1)return undefined;
+    const offset=index-2,block=this.blocks[offset>>>9];
+    if(!block)return this.tail[offset-this.blocks.length*512];
+    if(Array.isArray(block))return block[offset&511];
+    const i=offset&511;
+    return block.text.slice(block.starts[i],block.starts[i+1]);
+  }
+  compact(){
+    let start=0;
+    while(this.tail.length-start>=512){
+      const values=this.tail.slice(start,start+512);
+      start+=512;
+      let units=0;
+      const starts=new Uint32Array(513);
+      for(let i=0;i<512;i++)starts[i+1]=units+=values[i].length;
+      // Avoid joining a pathological group of long citizen-defined strings.
+      this.blocks.push(units>65536?values:{text:values.join(''),starts});
+    }
+    if(start)this.tail=this.tail.slice(start);
+  }
+}
+
 class SharedStringColumn {
   constructor(archive,source=[],shareNestedStrings=true){
     this.archive=archive;
@@ -229,7 +266,7 @@ class SharedStringColumn {
     if(typeof value==='string')return this.archive.stringCode(value);
     if(value!==undefined){
       const stored=this.shareNestedStrings&&Array.isArray(value)?value.map(item=>typeof item==='string'
-        ?this.archive.columnStrings[this.archive.stringCode(item)]:item):value;
+        ?this.archive.columnStrings.at(this.archive.stringCode(item)):item):value;
       this.other.set(index,stored);
     }
     return 1;
@@ -240,7 +277,7 @@ class SharedStringColumn {
   }
   at(index){
     const code=this.readCode(index);
-    return code===1?this.other.get(index):this.archive.columnStrings[code];
+    return code===1?this.other.get(index):this.archive.columnStrings.at(code);
   }
   matches(index,id,knownCode){
     const code=this.readCode(index);
@@ -359,7 +396,7 @@ export class KnowledgeArchive {
     this.offsetCache=new Map();
     this.deadPages=new Set();
     this.entityMatchCache=new Map();this.entityMatchIndices=0;
-    this.columnStrings=[null,undefined];this.columnStringCodes=new CompactStringIndex(this.columnStrings);
+    this.columnStrings=new ArchiveStrings();this.columnStringCodes=new CompactStringIndex(this.columnStrings);
     this.indexStringPool=new Map();this.indexStringPoolUnits=0;this.indexStringPoolHits=0;
     this.maxIndexStrings=maxIndexStrings;this.maxIndexStringUnits=maxIndexStringUnits;
   }
@@ -368,7 +405,7 @@ export class KnowledgeArchive {
     this.pageRefs.clear();this.pageCounts.clear();this.offsetCache.clear();
     this.deadPages.clear();
     this.entityMatchCache.clear();this.entityMatchIndices=0;
-    this.columnStrings.length=0;this.columnStringCodes=new CompactStringIndex(this.columnStrings);
+    this.columnStrings=new ArchiveStrings();this.columnStringCodes=new CompactStringIndex(this.columnStrings);
     this.indexStringPool.clear();this.indexStringPoolUnits=0;this.indexStringPoolHits=0;
     this.bins.clear();this.binCache.clear();this.binCacheBytes=0;
     this.backingBytes=0;this.cachedCodeUnits=0;this.serializedCodeUnits=0;this.dirtyCodeUnits=0;
@@ -482,6 +519,7 @@ export class KnowledgeArchive {
     if(batch.length)await verifyBatch();
   }
   releaseRestoreAliases(){
+    this.columnStrings.compact();
     // The duplicate concept columns only check aliasing during cold restore.
     // Keep the canonical citizen columns and the verified immutable page data.
     for(const page of this.pages.values())if(page.conceptAliases){page.conceptAliases=null;delete page.otherAliases;}
@@ -707,6 +745,7 @@ export class KnowledgeArchive {
     this.serializedCache.clear();this.serializedCodeUnits=0;
     this.binCache.clear();this.binCacheBytes=0;
     if(dropLookupIndexes){
+      this.columnStrings.compact();
       this.entityMatchCache.clear();this.entityMatchIndices=0;
       for(const store of this.stores){
         store.conceptMembership=null;

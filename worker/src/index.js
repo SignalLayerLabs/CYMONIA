@@ -872,7 +872,7 @@ export class SovereignWorld {
       sealDue:due,
       clock:snapshotClock,
       ledgerHead,
-      maxCodeUnits:BINARY_SNAPSHOT_CHUNK_BYTES,
+      maxCodeUnits:partsPerTransaction===1?1024*1024:BINARY_SNAPSHOT_CHUNK_BYTES,
       // Input yields keep the encoder responsive. The output batches and
       // manifest publication already synchronize the actual SQLite writes.
       onProgress:()=>this.yieldRuntime({syncStorage:false}),
@@ -884,6 +884,7 @@ export class SovereignWorld {
         if(chunkCount>=MAX_STAGED_SNAPSHOT_PARTS)throw new Error('sovereign_snapshot_exceeds_staging_limit');
         // The active slot remains authoritative until final publication.
         stagedParts.push(part);chunkCount++;
+        if(partsPerTransaction===1)console.log('CYMONIA_CHECKPOINT_PART',JSON.stringify({worldMinute,chunkCount}));
         if(stagedParts.length===partsPerTransaction){
           flushParts();
           // A synchronous SQLite transaction can leave its writes buffered.
