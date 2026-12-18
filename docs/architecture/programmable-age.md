@@ -71,3 +71,17 @@ The Observer displays projects, commits, program source, errors, installs, and e
 ## Verification
 
 Integration tests exercise native guest execution, replacement of default physics, edits across citizens, objects, and economics, guest-authored presentation, transactional rollback, and checkpoint recovery. Fixtures supply development decisions to exercise the runtime. Spontaneous model-authored world installations can be verified in the canonical development journal.
+
+## Following consequences
+
+Open the Observer with `?view=code` to see the development panel. Add
+`&revision=N` to focus a recent execution or the first release with recorded
+writes, which stays available after later releases rotate out of the panel.
+Sampled writes describe execution time. Current values come from the latest
+public snapshot at the indicated paths, where available. Other programs,
+physics or collection reordering may have changed what those paths contain.
+
+Each author receives a bounded record of their last execution alongside the
+current environment and resource projection. Other inhabitants receive
+measured results with shared code. Resource deposit types are public labels
+and can be sampled as strings. Arbitrary string fields remain unsampled.

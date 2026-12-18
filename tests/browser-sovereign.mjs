@@ -350,13 +350,14 @@ try {
     discovered:{actorId:recoveredId,worldMinute:20},revision:1,projects:[{actorId:recoveredId,goal:'Change the seasonal cycle'}],
     installation:{path:'/workspace/climate.js',revision:1,actorId:recoveredId,applied:4,changes:['temperatureC']},
     releases:[{type:'WORLD_PROGRAM_RAN',revision:1,actorId:recoveredId,worldMinute:20,
-      firstExecutionWorldMinute:20,goal:'<script>fixture</script>',path:'/workspace/climate.js',hash:sourceHash,
+      firstExecutionWorldMinute:20,changes:['environment.temperatureC'],goal:'<script>fixture</script>',path:'/workspace/climate.js',hash:sourceHash,
       effects:[{path:'citizens.0.psychology.curiosity',before:0.2,after:0.6}]}],
     files:[{path:'/workspace/climate.js',hash:sourceHash}],
     versions:[{revision:1,parent:0,authorId:recoveredId,changes:[{path:'/workspace/climate.js',hash:sourceHash}]}],
     journal:[{type:'WORLD_RULE_EXECUTED',actorId:recoveredId,worldMinute:20,path:'/workspace/climate.js'}]
   };
   await page.route(`**/api/v2/age/source/${sourceHash}`,route=>route.fulfill({json:{ok:true,source}}));
+  liveWorld.environment={...liveWorld.environment,temperatureC:18.75};
   liveWorld.presentation={frame:{width:1,height:1,rgba:'/wAA/w=='}};
   await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>document.querySelector('.truth-badge').dataset.mode==='LIVE');
@@ -366,12 +367,16 @@ try {
   assert.deepEqual(pixel,[255,0,0,255]);
   await page.locator('#programmableOpen').click();
   assert.match(await page.locator('#programmableSummary').innerText(),/4 executions/);
-  assert.match(await page.locator('.age-delta').innerText(),/0.2 → 0.6/);
+  assert.match(await page.locator('.age-delta').first().innerText(),/0.2 → 0.6/);
   assert.equal(await page.locator('.age-execution script').count(),0);
   await page.locator('#programmableSummary [data-age-hash]').first().click();
   await page.locator('#programmableCode code').waitFor();
   assert.equal(await page.locator('#programmableCode code').textContent(),source);
   await page.locator('#programmableClose').click();
+  await page.goto(`${url}/?view=code&revision=1`,{waitUntil:'domcontentloaded'});
+  await page.locator('#programmableAge .age-execution').first().waitFor();
+  assert.match(await page.locator('#programmableSummary').innerText(),/Current public values/);
+  assert.match(await page.locator('#programmableSummary').innerText(),/18\.75/);
 
   await page.route('**/api/v2/state',route=>route.fulfill({status:503,body:'World unavailable'}));
   await page.goto(`${url}/?view=conversations`,{waitUntil:'domcontentloaded'});

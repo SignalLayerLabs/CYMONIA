@@ -478,12 +478,30 @@ function renderProgrammableAge(){
   const effects=release=>(release.effects||[]).map(effect=>
     `<div class="age-delta"><code>${esc(effect.path)}</code> <span>${esc(String(effect.before))} → <b>${esc(String(effect.after))}</b></span></div>`).join('');
   const executions=[...releases].reverse().filter(r=>r.firstExecutionWorldMinute!=null);
-  const recent=executions.slice(0,4).map(r=>`<article class="age-execution">
+  const requested=Number(new URLSearchParams(location.search).get('revision'));
+  const focus=executions.find(r=>r.revision===requested)??
+    (age.firstExecution?.revision===requested?age.firstExecution:null);
+  const featured=focus?[focus,...executions.filter(r=>r.revision!==requested)]:executions;
+  const observed=release=>{
+    const rows=[];
+    for(const path of (release.changes||[]).slice(0,12)){
+      let value=state.world;
+      for(const key of path.split('.')){
+        if(!value||typeof value!=='object'||!Object.hasOwn(value,key)){value=undefined;break;}
+        value=value[key];
+      }
+      if(['number','string','boolean'].includes(typeof value))
+        rows.push(`<div class="age-delta"><code>${esc(path)}</code><span>${esc(String(value).slice(0,80))}</span></div>`);
+    }
+    return rows.length?`<small>Current public values · minute ${Number(state.world.clock.worldMinute)}</small>${rows.join('')}`:'';
+  };
+  const recent=featured.slice(0,4).map(r=>`<article class="age-execution">
     <small>${label(r.actorId)} · ${esc(dateLabel(r.firstExecutionWorldMinute))} · revision ${Number(r.revision)}</small>
     ${r.goal?`<strong>${esc(r.goal)}</strong>`:''}
     ${r.hash?sourceButton(r.path,r.hash):''}
     ${r.effects?.length?`<small>Sampled writes · minute ${Number(r.effectMinute??r.firstExecutionWorldMinute)}</small>${effects(r)}`:
       `<small>${r.changes?.length?'Changed '+esc(r.changes.join(', ')):'No field changes on first execution'}</small>`}
+    ${observed(r)}
   </article>`).join('');
   out.innerHTML=`
     <p>${label(age.discovered.actorId)} discovered programmable source · ${esc(dateLabel(age.discovered.worldMinute))}</p>
@@ -515,6 +533,7 @@ async function showProgrammableSource(path,hash){
   panel.dataset.hash=hash;
   $('programmablePath').textContent=path;
   output.textContent='Loading source…';
+  panel.scrollIntoView({block:'start'});
   try{
     const {source}=await getJSON(`/api/v2/age/source/${encodeURIComponent(hash)}`);
     if(panel.dataset.hash!==hash)return;
@@ -548,7 +567,9 @@ async function boot(){
   state.renderer=new SovereignRenderer($('worldCanvas'),$('miniMap'));
   dialogueSnapshot=readDialogueCache();
   wire();
-  if(new URLSearchParams(location.search).get('view')==='conversations')openChronicle('dialogue');
+  const view=new URLSearchParams(location.search).get('view');
+  if(view==='conversations')openChronicle('dialogue');
+  if(view==='code')$('programmableOpen').click();
   installTestHooks();
 
   // Rendering must never depend on network availability.

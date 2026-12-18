@@ -110,7 +110,8 @@ export function publicProgrammableAge(world){
   const age=world.programmableAge;
   if(!age)return undefined;
   const installation=age.installation;
-  return {discovered:age.discovered,revision:age.revision,installation:installation?{
+  const firstExecution=age.releases?.find(r=>r.firstExecutionWorldMinute!=null&&r.changes?.length);
+  return {firstExecution,discovered:age.discovered,revision:age.revision,installation:installation?{
     path:installation.path,revision:installation.revision,actorId:installation.actorId,worldMinute:installation.worldMinute,
     scope:installation.scope||'environment',applied:installation.applied||0,changes:installation.changes||[],fault:installation.fault||null,
     effects:installation.effects,effectMinute:installation.effectMinute,
