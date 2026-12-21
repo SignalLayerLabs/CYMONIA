@@ -1,5 +1,5 @@
 name = "cymonia-sovereign-world"
-main = "worker/src/index.js"
+main = "worker/src/world-worker.js"
 compatibility_date = "2026-09-01"
 
 [triggers]

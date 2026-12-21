@@ -67,6 +67,7 @@
 
 | File | Responsibility |
 |---|---|
+| `worker/src/world-worker.js` | Cloudflare entrypoint and public snapshot RPC |
 | `worker/src/index.js` | Durable Object lifecycle, alarms, AI, APIs, avatars, persistence and WebSockets |
 | `worker/src/observer-scene.js` | Compact map for the first Observer frame |
 | `worker/src/programmable-runtime.js` | Versioned modules, application scheduling and observed effects |

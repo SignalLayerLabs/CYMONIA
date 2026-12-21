@@ -1131,3 +1131,26 @@ test('Singularity requires opt-in and a live author, preserves private read boun
   assert.equal(age.toolQueue.length,0);
   assert.match(age.projects[a.id].feedback,/unavailable/);
 });
+
+test('multiline model source survives JSON transport while incomplete decisions never run',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const pending=[],responses=[
+    '{"action":"run","goal":"Try lines","body":"const n=6;\nworld.square=n*n;"}',
+    '{"action":"run","body":"world.truncated=true;',
+  ];
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',AI:{run:async()=>({response:responses.shift()})}});
+  instance.ctx.waitUntil=p=>pending.push(p);
+  instance.programmableHost=async()=>host;
+  const w=instance.world;
+  host.discover(w,w.citizens[0]);
+  for(let i=0;i<2;i++){
+    w.clock.worldMinute+=60;
+    await instance.processDevelopment();
+    await Promise.all(pending);
+    await instance.processDevelopment();
+  }
+  assert.equal(w.square,36);
+  assert.equal(w.truncated,undefined);
+  assert.equal(w.runtime.developmentIssue,'invalid_json');
+  assert.equal(w.programmableAge.revision,1);
+});
