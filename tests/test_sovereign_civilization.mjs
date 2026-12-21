@@ -83,6 +83,13 @@ test('the worker delivers only intentional statements across the inference and s
   await Promise.all(tasks);
   assert.equal(requests.length,1);
   assert.equal(requests[0].life.population,100);
+  assert.ok(requests[0].life.personal.exploration.frontiers.length);
+  assert.equal(requests[0].currentWorld.resourceDeposits,undefined);
+  assert.ok(requests[0].currentWorld.schemas.length);
+  for(const sample of requests[0].currentWorld.schemas){
+    assert.ok(requests[0].availableWorldKeys.includes(sample.path[0]));
+    assert.ok(sample.fields.length);
+  }
   assert.doesNotMatch(JSON.stringify(requests),/private direction/);
   assert.equal(publicWorld(w).civilization.statements.length,0);
   await instance.processDevelopment();
@@ -149,4 +156,86 @@ test('a completed sleep leaves a measured memory and becomes relevant again with
   assert.equal(a.cognition.life.episodes.length,5);
   assert.equal(a.cognition.life.lastAttempt.resolved,false);
   assert.equal(rememberedPreference(a,[action],null,3400),0);
+});
+
+test('a private question changes the route, then real travel records evidence for reconsideration across a wake',async t=>{
+  const {enumerateAffordances}=await import('../world/affordances.js');
+  const {interruptAction,startAction}=await import('../world/actions.js');
+  const {introduceCivilization}=await import('../world/civilization.js');
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage,env),w=instance.world,[a,b]=w.citizens;
+  introduceCivilization(w);
+  interruptAction(w,a,'fixture');
+  const host=createProgrammableHost(null,{},'test');
+  const explore=()=>enumerateAffordances(w,a,w.clock.worldMinute).find(c=>c.family==='explore');
+  const prior=explore(),score=scoreAffordance(w,a,prior);
+  const journey={x:65,y:55,question:'Could this be my meeting place?',expectation:'I expect quiet.'};
+  assert.ok(await host.turn(w,a,{action:'pass',personal:{journey}}));
+  const choice=explore(),move=choice.proposal.actions[0];
+  assert.deepEqual(move.targetPosition,{x:65,y:55});
+  assert.ok(scoreAffordance(w,a,prior)>score);
+  const before=host.context(w,a).life.personal.exploration;
+  assert.equal(before.journey.question,journey.question);
+  assert.equal(before.lastJourney,undefined);
+  assert.deepEqual(publicWorld(w).civilization.exploration,{pursuing:1,returned:0});
+  assert.equal(host.context(w,b).life.personal.exploration.journey,undefined);
+  const action=startAction(w,a,move);
+  advanceWorldTo(w,w.clock.realEpochMs+action.endsWorldMinute*1000);
+  const after=host.context(w,a).life.personal.exploration;
+  assert.equal(after.journey,undefined);
+  assert.deepEqual(publicWorld(w).civilization.exploration,{pursuing:0,returned:1});
+  assert.equal(after.lastJourney.arrival.minute,action.endsWorldMinute);
+  assert.equal(after.lastJourney.expectation,journey.expectation);
+  assert.equal(after.lastJourney.arrival.x,a.position.x);
+  assert.equal(after.lastJourney.arrival.body.health,a.body.health);
+  assert.ok(after.visitedCells>0);
+  assert.ok(!JSON.stringify(publicWorld(w)).includes(journey.question));
+  await instance.persist({forceSeal:true});
+  const restored=(await wake(storage,env)).instance.world;
+  const mine=buildCognitiveContext(restored,restored.citizens[0]).life.personal.exploration;
+  assert.deepEqual(mine.lastJourney,after.lastJourney);
+});
+
+test('frontiers come from personal visits and a journey may be revised or dropped without inventing evidence',async()=>{
+  const {introduceCivilization}=await import('../world/civilization.js');
+  const w=createSovereignGenesis({realEpochMs:0}),[a,b]=w.citizens;
+  introduceCivilization(w);
+  const host=createProgrammableHost(null,{},'test');
+  const explore=()=>host.context(w,a).life.personal.exploration;
+  a.explorationMap={'2:2':{visits:2,lastWorldMinute:0}};
+  a.spatialMemory={entities:{alone:{kind:'structure',position:{x:24,y:23},worldMinute:0}}};
+  assert.equal(explore()?.visitedCells,1);
+  assert.ok(explore().frontiers.every(p=>p.x!==25||p.y!==25));
+  assert.equal(explore().landmarks[0].id,'alone');
+  assert.ok(!JSON.stringify(host.context(w,b)).includes('"alone"'));
+  const choose=journey=>host.turn(w,a,{action:'reflect',personal:{journey}});
+  assert.equal(await choose({x:1000,y:-4,question:'Outside'}),false);
+  assert.ok(await choose({x:25,y:25,question:'What changed?'}));
+  assert.ok(await choose({x:53,y:75,question:'Another place'}));
+  assert.equal(explore().journey.x,53);
+  assert.ok(await choose(null));
+  assert.equal(explore().journey,undefined);
+  assert.equal(explore().lastJourney,undefined);
+});
+
+test('a remembered place matters when a need returns, even if the current activity differs',async()=>{
+  const {introduceCivilization,rememberAction}=await import('../world/civilization.js');
+  const w=createSovereignGenesis({realEpochMs:0}),a=w.citizens[0];
+  introduceCivilization(w);
+  const move=x=>({family:'explore',key:'explore',proposal:{actions:[
+    {type:'MOVE',targetPosition:{x,y:50}},{type:'OBSERVE'}]}});
+  const score=x=>scoreAffordance(w,a,move(x),40);
+  a.position={x:22,y:50};a.body.sleepPressure=10;
+  rememberAction(a,{type:'SLEEP',endsWorldMinute:15},true,{sleepPressure:80});
+  a.position={x:74,y:50};
+  rememberAction(a,{type:'REST',endsWorldMinute:20},false,{sleepPressure:100});
+  a.position={x:48,y:50};a.body.sleepPressure=90;
+  assert.ok(score(22)>score(74));
+  assert.equal(score(74),score(85));
+  a.body.sleepPressure=0;
+  assert.equal(score(22),score(74));
+  const memory=buildCognitiveContext(w,a).life.personal.exploration.places;
+  assert.equal(memory.length,1);
+  assert.equal(memory[0].changes.sleepPressure,-70);
+  assert.equal(memory[0].x,22);
 });

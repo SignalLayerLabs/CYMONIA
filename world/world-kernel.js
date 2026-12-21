@@ -62,6 +62,11 @@ export function normalizeWorldReads(requests=[]){
     const path=pathOf(request?.path,{allowRoot:true}),start=request.start??0,limit=request.limit??MAX_ENTRIES;
     if(!Number.isSafeInteger(start)||start<0||!Number.isSafeInteger(limit)||limit<1||limit>MAX_ENTRIES)
       throw new Error('Invalid world read window');
+    if(request.mount===true){
+      if(!path.length||start!==0||request.limit!=null&&limit!==MAX_ENTRIES)
+        throw new Error('Mount a complete named record or field, without pagination');
+      return {path,start,limit,copy:true,mount:true};
+    }
     return request.copy===true?{path,start,limit,copy:true}:{path,start,limit};
   });
 }
@@ -91,8 +96,18 @@ export function readWorldPages(world,requests){
     }
     return result;
   }
-  return requests.map(({path,start,limit,copy})=>{
+  return requests.map(({path,start,limit,copy,mount})=>{
     const value=at(world,path),item=descriptor(value);
+    if(mount){
+      if(value===undefined)throw new Error('Missing mount. Inspect its parent or create the field first');
+      let parent=world;
+      for(const key of path){
+        if(Array.isArray(parent)!==(typeof key==='number'))
+          throw new Error('Use numeric indices for arrays and strings for records');
+        parent=parent[key];
+      }
+      return {path,...item,mount:true,value:clone(value)};
+    }
     if(copy)return {path,...item,value:clone(value)};
     if(item.kind==='string')return {path,start,...item,value:value.slice(start,start+limit*80)};
     if(!container(value))return {path,start,...item};

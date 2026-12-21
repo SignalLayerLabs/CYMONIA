@@ -37,17 +37,80 @@ export function bodySnapshot(citizen){
   return {health,hydration,calories,sleepPressure};
 }
 
+function validDestination(point){
+  return Number.isFinite(point?.x)&&point.x>=1&&point.x<=99&&
+    Number.isFinite(point.y)&&point.y>=1&&point.y<=99;
+}
+
+export function chosenJourney(citizen){
+  const journey=citizen.cognition?.life?.journey;
+  if(validDestination(journey)&&text(journey.question,180))return journey;
+}
+
+// These are sightings, not a query for the present state of a distant place.
+// Give different kinds of evidence room even in a crowded settlement.
+function landmarks(citizen,at,hereOnly=false){
+  const evidence=Object.entries(citizen.spatialMemory?.entities??{})
+    .filter(([,e])=>Number.isFinite(e?.worldMinute)&&e.worldMinute<=at&&
+      (!hereOnly||e.worldMinute===at)&&Number.isFinite(e.position?.x)&&Number.isFinite(e.position.y))
+    .sort(([,a],[,b])=>b.worldMinute-a.worldMinute);
+  const items=[],kinds=new Set();
+  for(const [id,e] of evidence){
+    if(kinds.has(e.kind))continue;
+    kinds.add(e.kind);
+    items.push({id:id.slice(0,120),kind:text(e.kind,32),x:e.position.x,y:e.position.y,minute:e.worldMinute});
+    if(items.length===5)break;
+  }
+  return items;
+}
+
+function waypoint(citizen,minute){
+  return {minute,x:citizen.position.x,y:citizen.position.y,body:bodySnapshot(citizen),
+    knownEntities:citizen.knownEntityIds.length};
+}
+
+function explorationContext(citizen,life,at){
+  // Read the existing 10x10 visit map only when assembling a deliberation.
+  // Candidates contain coordinates alone. Terrain and contents remain unknown.
+  const unvisited=[],map=citizen.explorationMap||{},here=citizen.position;
+  for(let i=0;i<100;i++){
+    const x=i%10,y=Math.floor(i/10);
+    if(!(map[x+':'+y]?.visits>0))unvisited.push({x:x*10+5,y:y*10+5});
+  }
+  const distance=p=>Math.hypot(p.x-here.x,p.y-here.y);
+  unvisited.sort((a,b)=>distance(a)-distance(b));
+  return {visitedCells:100-unvisited.length,frontiers:unvisited.slice(0,4),
+    places:Array.isArray(life.places)?life.places.slice(-4):[],
+    landmarks:landmarks(citizen,at),journey:chosenJourney(citizen),lastJourney:life.lastJourney};
+}
+
 export function rememberAction(citizen,action,resolved,before){
   const life=citizen?.cognition?.life;
   if(!citizen?.alive||!life||typeof life!=='object')return;
   const minute=action.endsWorldMinute,type=action.type;
   life.lastAction={type,minute,resolved};
+  const journey=chosenJourney(citizen);
+  if(journey&&resolved&&(type==='MOVE'||type==='OBSERVE')&&minute>=journey.departure?.minute&&
+    Math.hypot(citizen.position.x-journey.x,citizen.position.y-journey.y)<=4){
+    // Record a nearby arrival even if a building displaced the exact endpoint.
+    // The resident alone can decide whether this answers their question.
+    life.lastJourney={...journey,arrival:waypoint(citizen,minute),sightings:landmarks(citizen,minute,true)};
+    delete life.journey;
+  }
   const social=resolved&&action.targetId&&['COMMUNICATE','TEACH','CARE','TRANSFER'].includes(type);
   if(social)life.lastContact={...life.lastAction,otherId:action.targetId};
   const changes={};
   if(before)for(const sense of senses){
     const delta=citizen.body[sense]-before[sense];
     if(Number.isFinite(delta)&&Math.abs(delta)>=.01)changes[sense]=Math.round(delta*100)/100;
+  }
+  if(resolved&&Object.keys(changes).length){
+    // Remember one consequence per vicinity. Repeating an activity in the
+    // same spot should not displace every other remembered location.
+    const {x,y}=citizen.position;
+    const places=Array.isArray(life.places)?life.places.slice(-4):[];
+    life.places=[...places.filter(p=>Math.hypot(x-p?.x,y-p?.y)>4).slice(-3),
+      {x,y,minute,type,changes}];
   }
   const intentional=type===life.focusAction;
   if(intentional)life.lastAttempt={...life.lastAction,changes};
@@ -63,26 +126,44 @@ export function rememberAction(citizen,action,resolved,before){
   life.episodes=[...episodes.slice(-4),episode];
 }
 
-// Recall a felt consequence when a similar need returns. This small term
-// competes with the citizen's plans, learned skills and immediate needs.
+function bodilyPreference(citizen,memory,at){
+  const age=at-memory.minute;
+  if(!Number.isFinite(age)||age<0)return 0;
+  let preference=0;
+  for(const key of senses){
+    const delta=memory.changes?.[key],level=citizen.body[key];
+    if(!Number.isFinite(delta)||!Number.isFinite(level))continue;
+    const need=key==='sleepPressure'?level:100-level;
+    const relief=key==='sleepPressure'?-delta:delta;
+    preference+=.08*Math.tanh(relief/10)*Math.max(0,Math.min(1,need/100))/(1+age/1440);
+  }
+  return preference;
+}
+
+// A place is weaker evidence than repeating the activity itself. Do not
+// count the same episode twice or assume that a remembered benefit persists.
 export function rememberedPreference(citizen,actions,targetId,at){
   const life=citizen.cognition?.life;
   if(!life)return 0;
   let preference=targetId&&targetId===life.seekId ? .12 : 0;
-  if(!Array.isArray(life.episodes))return preference;
-  for(let i=life.episodes.length-1;i>=0;i--){
-    const episode=life.episodes[i];
-    if(!episode?.resolved||!actions.some(a=>a.type===episode.type))continue;
-    const age=at-episode.minute;
-    if(!Number.isFinite(age)||age<0)continue;
-    for(const key of senses){
-      const delta=episode.changes?.[key],level=citizen.body[key];
-      if(!Number.isFinite(delta)||!Number.isFinite(level))continue;
-      const need=key==='sleepPressure'?level:100-level;
-      const relief=key==='sleepPressure'?-delta:delta;
-      preference+=.08*Math.tanh(relief/10)*Math.max(0,Math.min(1,need/100))/(1+age/1440);
-    }
+  const episodes=Array.isArray(life.episodes)?life.episodes:[];
+  let recalled;
+  for(let i=episodes.length-1;i>=0;i--){
+    const episode=episodes[i];
+    if(!episode?.resolved||episode.minute>at||!actions.some(a=>a.type===episode.type))continue;
+    preference+=bodilyPreference(citizen,episode,at);
+    recalled=episode;
     break;
+  }
+  const target=actions[0]?.targetPosition;
+  if(target&&Array.isArray(life.places)){
+    for(let i=life.places.length-1;i>=Math.max(0,life.places.length-4);i--){
+      const place=life.places[i];
+      if(!(Math.hypot(place?.x-target.x,place?.y-target.y)<=4))continue;
+      if(place.minute!==recalled?.minute||place.type!==recalled?.type)
+        preference+=.6*bodilyPreference(citizen,place,at);
+      break;
+    }
   }
   return preference;
 }
@@ -91,6 +172,7 @@ function personalExperience(world,citizen,life){
   const at=world.clock.worldMinute,b=citizen.body;
   const bonds=[...new Set([life.seekId,life.lastContact?.otherId,life.latestEncounter?.otherId])];
   return {
+    exploration:explorationContext(citizen,life,at),
     identity:text(life.identity,240)||undefined,feeling:text(life.feeling,160)||undefined,
     wish:text(life.wish,240)||undefined,seekId:life.seekId,previousWish:text(life.previousWish,240)||undefined,
     lastAttempt:life.lastAttempt,episodes:Array.isArray(life.episodes)?life.episodes.slice(-5):[],
@@ -146,6 +228,15 @@ export function expressPerspective(world,citizen,decision){
       life[key]=value||null;
       changed=true;
     }
+    const journey=reflection.journey;
+    if(journey===null){
+      delete life.journey;
+      changed=true;
+    }else if(validDestination(journey)&&text(journey.question,180)){
+      life.journey={x:journey.x,y:journey.y,question:text(journey.question,180),
+        expectation:text(journey.expectation,180),departure:waypoint(citizen,at)};
+      changed=true;
+    }
     const id=reflection.seekId;
     if(id===null||(typeof id==='string'&&id!==citizen.id&&knowsEntity(citizen,id)&&
       world.citizens.some(other=>other.id===id))){
@@ -173,7 +264,13 @@ export function expressPerspective(world,citizen,decision){
 export function publicCivilization(world){
   const archive=world.runtime?.lifeArchive;
   if(!archive)return undefined;
+  const living=world.citizens.filter(c=>c.alive&&c.cognition?.life);
+  const exploration={pursuing:0,returned:0};
+  for(const c of living){
+    if(chosenJourney(c))exploration.pursuing++;
+    if(c.cognition.life.lastJourney?.arrival)exploration.returned++;
+  }
   return {...archive,statements:archive.statements.slice(),
     currentTeaching:text(world.civilization?.teaching,800),
-    livingRecipients:world.citizens.filter(c=>c.alive&&c.cognition?.life).length};
+    livingRecipients:living.length,exploration};
 }

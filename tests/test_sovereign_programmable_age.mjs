@@ -906,3 +906,75 @@ test('guest clocks can compare personal samples across pulses without exposing h
   assert.equal(Object.hasOwn(w,'minute'),false);
   assert.equal(Object.hasOwn(w,'log'),false);
 });
+
+test('authors discover new world branches and mount arbitrary records for native JavaScript across calls and a restart',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),w=instance.world,[a,b]=w.citizens;
+  const age=host.discover(w,a),path='/workspace/weave.js';
+  await host.turn(w,a,{action:'run',goal:'Try a notation',revision:0,
+    body:'world.weave={voices:[{beats:[2,3]}],history:[]};'});
+  const context=host.context(w,b);
+  assert.ok(context.availableWorldKeys.includes('weave'));
+  assert.ok(!context.availableWorldKeys.includes('runtime'));
+  const reads=[{path:['weave'],mount:true},{path:['citizens',0,'skills'],mount:true}];
+  await host.turn(w,b,{action:'create',goal:'Combine voices',revision:1,path,reads,input:4,body:`
+    const {voices,history}=world.weave;
+    voices[0].beats.push(input);
+    const sum=voices[0].beats.reduce((a,b)=>a+b,0);
+    history.push(sum);
+    world.citizens[0].skills.counterpoint=sum;
+    return history;
+  `});
+  assert.deepEqual(w.weave.history,[9],age.projects[b.id].feedback);
+  assert.equal(a.skills.counterpoint,9);
+  await instance.persist({forceSeal:true});
+  const restored=(await wake(storage)).instance.world;
+  restored.weave.voices[0].beats.push(1);
+  await host.turn(restored,restored.citizens[0],{action:'use',path,revision:2,input:5});
+  assert.deepEqual(restored.weave.history,[9,15]);
+  assert.equal(restored.citizens[0].skills.counterpoint,15);
+  assert.deepEqual(restored.programmableAge.applications[0].output,[9,15]);
+});
+
+test('world mounts retain privacy filters, copy budgets and atomic rollback',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),a=w.citizens[0],age=host.discover(w,a);
+  w.pattern={externalId:'hidden',values:[1,3]};
+  const run=(path,body)=>host.turn(w,a,{action:'run',goal:'Read a record',revision:age.revision,
+    reads:[{path,mount:true}],body});
+  await run(['pattern'],'world.inspectPattern=[world.pattern.values[1],world.pattern.externalId??null];');
+  assert.deepEqual(w.inspectPattern,[3,null],age.projects[a.id].feedback);
+  await run(['pattern'],'world.pattern.values[0]=42; world.citizens[index].body=null;');
+  assert.equal(w.pattern.values[0],1);
+  for(const path of [['runtime'],['privateHumanIntents'],['pattern','externalId'],[],['missing']]){
+    await run(path,'world.unexpected=1;');
+    assert.equal(w.unexpected,undefined);
+  }
+  w.huge=Array(5000).fill(0);
+  await run(['huge'],'world.unexpected=2;');
+  assert.equal(w.unexpected,undefined);
+  assert.match(age.projects[a.id].feedback,/smaller record/);
+});
+
+test('a probe executes the actual module, previews edits, and can become a running app without rewriting it',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),[a,b]=w.citizens,age=host.discover(w,a);
+  const path='/workspace/score.js',reads=[{path:['rhythm'],mount:true}];
+  w.rhythm={tones:[4,7]};
+  await host.turn(w,a,{action:'probe',revision:0,goal:'How will this sound?',path,reads,
+    body:'world.rhythm.tones.push(9);state.trials=(state.trials??0)+1;return {sum:world.rhythm.tones.reduce((x,y)=>x+y),trials:state.trials};'});
+  const report=host.context(w,a).project.feedback;
+  assert.match(report,/"sum":20/);
+  assert.match(report,/rhythm.tones.2/);
+  assert.deepEqual(w.rhythm.tones,[4,7]);
+  assert.equal(age.releases.length,0);
+  assert.ok(!age.applications?.length);
+  assert.equal(age.journal.at(-1).type,'SOFTWARE_TEST_PASSED');
+  assert.equal(age.revision,1);
+  await host.turn(w,b,{action:'start',goal:'Listen',path,revision:1,reads});
+  assert.deepEqual(w.rhythm.tones,[4,7,9]);
+  assert.deepEqual(age.applications[0].output,{sum:20,trials:1});
+  await host.turn(w,a,{action:'probe',revision:1,path,body:'state.trials=400; world.citizens[index].body=null;'});
+  assert.equal(age.journal.at(-1).type,'SOFTWARE_FAILED');
+  assert.equal(age.applications[0].state.trials,1);
+  assert.equal(age.applications[0].revision,1);
+  assert.ok(a.body);
+});

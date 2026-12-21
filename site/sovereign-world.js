@@ -382,6 +382,9 @@ function renderCivilization(query){
     <p>${esc(archive.teaching)}</p>
     <small>Delivered to ${Number(archive.recipients)} residents · ${Number(archive.livingRecipients)} living recipients now</small>
     ${archive.currentTeaching!==archive.teaching?`<p>Current teaching · ${esc(archive.currentTeaching||'Withdrawn')}</p>`:''}
+    ${archive.exploration?`<h3>Self-directed journeys</h3>
+      <p>${Number(archive.exploration.pursuing)} with a destination · ${Number(archive.exploration.returned)} with a recorded arrival</p>
+      <small>Living residents can have a new destination after an earlier arrival.</small>`:''}
     <h3>In their own words</h3>
     ${rows.length?'':`<p>${query?'No matching statements.':'No resident has published a statement yet.'}</p>`}
     </section>`+rows.map(entry=>{
@@ -574,7 +577,7 @@ function renderProgrammableAge(){
       <small>${esc(dateLabel(release.worldMinute))} · revision ${Number(release.revision)}${release.path?' · '+esc(release.path):''}</small>
       ${release.changes?.length?`<small>Changed ${esc(release.changes.join(', '))}</small>`:''}</p>`).join(''):'<p>No world releases recorded.</p>'}
     <h3>Development log</h3>
-    ${events.length?[...events].reverse().map(e=>`<p><b>${label(e.actorId)}</b> · ${esc(DEVELOPMENT_EVENTS[e.type]||e.type)}
+    ${events.length?[...events].reverse().map(e=>`<p><b>${label(e.actorId)}</b> · ${esc(e.type==='SOFTWARE_TEST_PASSED'&&e.preview?'Previewed a program without applying changes':DEVELOPMENT_EVENTS[e.type]||e.type)}
       <small>${esc(dateLabel(e.worldMinute))}${e.path?' · '+esc(e.path):''}</small>${e.message?`<br><small>${esc(e.message)}</small>`:''}</p>`).join(''):'<p>No development events recorded.</p>'}`;
 }
 async function showProgrammableSource(path,hash){
