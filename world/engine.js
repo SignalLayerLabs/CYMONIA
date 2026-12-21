@@ -228,8 +228,9 @@ function* stepSegment(world,from,to,environmentStep,batch){
     }
   }
   processed=0;
+  const decisionBatch=batch===Infinity?Infinity:Math.min(3,batch);
   for(const c of world.citizens)if(c.alive&&!c.currentActionId){
-    if(batch!==Infinity&&processed++%batch===0)yield ['plan',processed];
+    if(decisionBatch!==Infinity&&processed++%decisionBatch===0)yield ['plan',processed];
     withDecisionObjects(world,()=>runReflex(world,c,to),planningObjects);
   }
 }
