@@ -505,6 +505,7 @@ const DEVELOPMENT_EVENTS={
   WORLD_PROGRAM_RAN:'Executed a one-time program',
   SOFTWARE_PROJECT_OPENED:'Opened a project',SOFTWARE_SOURCE_READ:'Studied source',
   SOFTWARE_WORLD_INSPECTED:'Inspected world state',SOFTWARE_COMMITTED:'Committed source',SOFTWARE_TEST_PASSED:'Executed a passing test',
+  SOFTWARE_TOOL_SCHEDULED:'Scheduled a successor tool',SOFTWARE_TOOL_CANCELLED:'Cancelled a pending tool',
   SOFTWARE_FAILED:'Development failed',WORLD_RULE_INSTALLED:'Installed a world rule',
   WORLD_RULE_EXECUTED:'Executed a world rule',WORLD_RULE_FAULT:'World rule fault',
   WORLD_RULE_REMOVED:'Restored the original rule',SOFTWARE_TOOL_EXECUTED:'Ran a development tool',
@@ -548,6 +549,12 @@ function renderProgrammableAge(){
   out.innerHTML=`
     <p>${label(age.discovered.actorId)} discovered programmable source · ${esc(dateLabel(age.discovered.worldMinute))}</p>
     ${recent?'<h3>What changed</h3>'+recent:''}
+    ${age.singularity?.enabled?`<h3>Singularity</h3>
+      <small>Residents can test and rewrite their own development tools.</small>
+      ${age.singularity.pending.map(job=>`<article class="age-execution">
+        <small>${label(job.actorId)} · revision ${Number(job.revision)} · eligible at minute ${Number(job.nextMinute)}</small>
+        <code>${esc(job.from)} → ${esc(job.path)}</code>
+      </article>`).join('')||'<p>No pending tool handoffs.</p>'}` : ''}
     <h3>Resident software</h3>
     ${(age.applications||[]).map(app=>`<article class="age-execution age-app">
       <strong>${esc(app.name)}</strong>
@@ -578,6 +585,8 @@ function renderProgrammableAge(){
       ${release.changes?.length?`<small>Changed ${esc(release.changes.join(', '))}</small>`:''}</p>`).join(''):'<p>No world releases recorded.</p>'}
     <h3>Development log</h3>
     ${events.length?[...events].reverse().map(e=>`<p><b>${label(e.actorId)}</b> · ${esc(e.type==='SOFTWARE_TEST_PASSED'&&e.preview?'Previewed a program without applying changes':DEVELOPMENT_EVENTS[e.type]||e.type)}
+      ${e.sourceRevision!=null?`<small>Tool revision ${Number(e.sourceRevision)} → workspace revision ${Number(e.revision)}</small>`:''}
+      ${e.report?`<small>Author report · ${esc(e.report)}</small>`:''}
       <small>${esc(dateLabel(e.worldMinute))}${e.path?' · '+esc(e.path):''}</small>${e.message?`<br><small>${esc(e.message)}</small>`:''}</p>`).join(''):'<p>No development events recorded.</p>'}`;
 }
 async function showProgrammableSource(path,hash){

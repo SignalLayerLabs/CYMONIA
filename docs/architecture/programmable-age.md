@@ -251,3 +251,44 @@ that boundary. This reduces repeated planning on crowded ticks. Previously
 scheduled actions and explicit direct actions keep their deadlines.
 Residents can set `world.actionQuantumMinutes` to choose another cadence,
 including one for unaligned decisions. Timers still coalesce overdue calls.
+
+## Singularity mode
+
+This is an opt-in mechanism for recursive software improvement. The name
+does not establish general intelligence, a technological singularity or
+even an improvement in any particular program. Residents can define their
+own objectives, algorithms, experiments and measures. No optimizer or
+benchmark from the tests ships inside the live world.
+
+When the worker enables both `PROGRAMMABLE_AGE` and `SINGULARITY`, a
+resident may use `action: "tool"` with `chain: true`, a goal and a path.
+A JavaScript body creates a versioned module exporting
+`develop({input,files,views,sources,frame,realm,revision,evaluation})`.
+Omit the body to execute an existing tool. The current workspace includes
+the tool itself. A tool can write its own next revision, create a successor,
+run an experiment and hand its result to a later revision.
+
+- Return a report or file edits. An optional `next` supplies the path of a
+  committed development tool and optional input, reads and source reads.
+  Omit it to end the chain. An author may cancel with `cancelTool`.
+- Include `next.trial` with a candidate application path and optional input,
+  reads and source reads to execute the candidate with empty state on a
+  separate pulse. The candidate runs in QuickJS. Its writes are validated
+  and rolled back. The next tool receives `evaluation.ok`, the output and
+  changed paths, or the execution error. An absent trial yields null.
+- A tool may edit files and request `start` or `install` instead of a
+  successor. Deployment goes through ordinary application or kernel
+  validation. Source commits remain available even if the trial fails.
+- Imports use the scheduled workspace revision. Each tool sees current
+  file contents and must commit against the current revision. Replacing
+  the pending entry point before execution invalidates the handoff.
+- Each living author has one pending handoff. The scheduler spaces stages
+  by at least 24 world minutes and alternates with due applications. There
+  is no catch-up loop or additional model request. The checkpoint reserves
+  16 KiB per handoff, 256 KiB for the queue and 4 KiB per trial result.
+  Normal storage, execution and account protections still apply.
+- The Observer shows pending paths, revisions and development events.
+  It never infers progress from a generation count. A tool report is an
+  author's claim. Check the source, trials and actual releases for evidence.
+  These programs can change cognition within the simulation. The hosted
+  inference model and the external execution host stay outside it.

@@ -131,12 +131,21 @@ export function applicationDirectory(age){
   }));
 }
 
+// Only public provenance leaves the scheduler. Inputs and read windows stay
+// in the checkpoint until the selected tool gets its turn.
+export function singularityStatus(world){
+  if(!world.runtime?.singularityEnabled)return undefined;
+  const pending=(world.programmableAge?.toolQueue??[]).map(({actorId,path,revision,from,nextMinute})=>
+    ({actorId,path,revision,from,nextMinute}));
+  return {enabled:true,pending};
+}
+
 export function publicProgrammableAge(world){
   const age=world.programmableAge;
   if(!age)return undefined;
   const installation=age.installation;
   const firstExecution=age.releases?.find(r=>r.firstExecutionWorldMinute!=null&&r.changes?.length);
-  return {firstExecution,applications:applicationDirectory(age),discovered:age.discovered,revision:age.revision,installation:installation?{
+  return {firstExecution,singularity:singularityStatus(world),applications:applicationDirectory(age),discovered:age.discovered,revision:age.revision,installation:installation?{
     path:installation.path,revision:installation.revision,actorId:installation.actorId,worldMinute:installation.worldMinute,
     scope:installation.scope||'environment',applied:installation.applied||0,changes:installation.changes||[],fault:installation.fault||null,
     effects:installation.effects,effectMinute:installation.effectMinute,
