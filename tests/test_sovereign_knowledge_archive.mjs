@@ -265,3 +265,45 @@ test('checkpoint cache release preserves compact membership before and after new
   assert.equal(remembersEntity(c,'added'),true);
   assert.equal(remembersEntity(c,'absent'),false);
 });
+
+test('bounded personal lookups resolve collisions, inactive duplicates and previously absent IDs exactly',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),[a,b]=instance.world.citizens;
+  const {knowledgeStorage}=await import('../world/knowledge-storage.js');
+  const {remembersEntity}=await import('../world/epistemics.js');
+  a.knowledge=entries();
+  a.knownEntityIds=Array.from({length:2400},(_,i)=>'contact:'+i);
+  instance.registerCitizenEvidence();
+  const archive=instance.knowledgeArchive,store=knowledgeStorage(a.knowledge);
+  const codes=new Map();
+  let pair;
+  for(let i=0;i<2400;i++){
+    const slot=store.concepts.readCode(i)&511;
+    if(codes.has(slot)){pair=[codes.get(slot),i];break;}
+    codes.set(slot,i);
+  }
+  const [first,second]=pair;
+  const one='archive:'+first,two='archive:'+second;
+  a.knowledge[first].active=false;
+  for(let i=0;i<4;i++){
+    assert.equal(knows(a,one),false);
+    assert.equal(knows(a,two),true);
+    assert.equal(knows(b,two),false);
+  }
+  a.knowledge.push({concept:one,active:true,provenance:[]});
+  assert.equal(knows(a,one),true);
+  a.knowledge[first].active=true;
+  a.knowledge[first].active=false;
+  assert.equal(knows(a,one),true);
+  archive.stringCode('new-contact');
+  assert.equal(remembersEntity(a,'new-contact'),false);
+  a.knownEntityIds.push('new-contact');
+  assert.equal(remembersEntity(a,'new-contact'),true);
+  a.knownEntityIds[2400]='replacement';
+  assert.equal(remembersEntity(a,'new-contact'),false);
+  assert.equal(remembersEntity(a,'replacement'),true);
+  assert.equal(store.conceptMembership.entries.byteLength,2048);
+  archive.releaseReadCaches({dropLookupIndexes:true});
+  assert.equal(knows(a,one),true);
+  assert.equal(remembersEntity(a,'replacement'),true);
+});

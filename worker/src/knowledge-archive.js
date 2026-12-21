@@ -291,24 +291,20 @@ class SharedStringColumn {
   }
 }
 
-// Sparse pages keep membership private to the citizen and use a single bit
-// per interned code. Record ordering lives only in the canonical columns.
+// Keep a small exact cache per resident instead of allocating two bitsets
+// covering every code ever seen by the civilization. Missing or colliding
+// keys fall back to the resident's own packed column, never to another
+// resident's knowledge. Zero is empty, the sign stores presence.
 class CodeMembership {
-  // The archive assigns dense sequential codes. One buffer avoids a Map
-  // and hundreds of separately allocated typed arrays per mature citizen.
-  constructor(codeCount=0){this.bits=new Uint32Array(Math.ceil(codeCount/32));}
-  has(code){
-    return Boolean(this.bits[code>>>5]&(1<<(code&31)));
+  constructor(){this.entries=new Int32Array(512);}
+  get(code){
+    if(code>=0x7fffffff)return undefined;
+    const entry=this.entries[code&511];
+    return Math.abs(entry)===code+1?entry>0:undefined;
   }
   set(code,present){
-    const word=code>>>5;
-    if(word>=this.bits.length){
-      if(!present)return;
-      const next=new Uint32Array(Math.max(32,this.bits.length+Math.min(256,this.bits.length),word+1));
-      next.set(this.bits);
-      this.bits=next;
-    }
-    if(present)this.bits[word]|=1<<(code&31);else this.bits[word]&=~(1<<(code&31));
+    if(code<0x7fffffff)this.entries[code&511]=present?code+1:-(code+1);
+    return present;
   }
 }
 
@@ -319,11 +315,8 @@ function compactEntityList(archive,values){
   const has=value=>{
     const code=value===null?0:archive.columnStringCodes.get(value);
     if(code===undefined)return typeof value!=='string'&&Array.prototype.includes.call(list,value);
-    if(!membership){
-      membership=new CodeMembership(archive.columnStrings.length);
-      for(let i=0,n=column.length;i<n;i++)membership.set(column.readCode(i),true);
-    }
-    return membership.has(code);
+    membership??=new CodeMembership();
+    return membership.get(code)??membership.set(code,column.indexOfCode(code,0)!==-1);
   };
   const append=(...incoming)=>{
     for(const entry of incoming){
@@ -749,7 +742,7 @@ export class KnowledgeArchive {
       this.entityMatchCache.clear();this.entityMatchIndices=0;
       for(const store of this.stores){
         store.conceptMembership=null;
-        // A separate bitset backs the known-entity array. Its canonical
+        // A separate cache backs the known-entity array. Its canonical
         // codes survive a save and rebuild the lookup on the next query.
         columnStorage.get(store.baseKnown)?.releaseMembership?.();
         store.views.clear();
@@ -1077,12 +1070,9 @@ class ArchivedKnowledge {
   }
   hasConceptCode(code,concept){
     if(code===1)return this.firstActiveConcept(code,concept)!==-1;
-    if(!this.conceptMembership){
-      this.conceptMembership=new CodeMembership(this.archive.columnStrings.length);
-      const readActive=columnStorage.get(this.active).read;
-      for(let i=0,n=this.concepts.length;i<n;i++)if(readActive(i))this.conceptMembership.set(this.concepts.readCode(i),true);
-    }
-    return this.conceptMembership.has(code);
+    this.conceptMembership??=new CodeMembership();
+    return this.conceptMembership.get(code)??
+      this.conceptMembership.set(code,this.firstActiveConcept(code,concept)!==-1);
   }
   anyConcept(concept){
     for(let i=0;i<this.concepts.length;i++)if((this.concepts.at(i)||this.fallbackIds.get(i))===concept)return true;
