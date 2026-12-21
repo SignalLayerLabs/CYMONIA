@@ -93,7 +93,16 @@ function localState(world,actorId){
   const numbers=(path)=>Object.fromEntries(readWorldPages(world,[{path,start:0,limit:24}])[0]
     .entries?.filter(e=>typeof e.value==='number').map(e=>[e.key,e.value])??[]);
   if(index>=0){
-    local.citizens[index]={};
+    // Include the resident's own numerical fields, including new ones
+    // written by their programs, without copying private records or IDs.
+    const path=['citizens',index],scalars=[];
+    let start=0;
+    do{
+      const page=readWorldPages(world,[{path,start,limit:24}])[0];
+      for(const field of page.entries)if(Number.isFinite(field.value))scalars.push([field.key,field.value]);
+      start=page.next;
+    }while(start!==null&&start<96);
+    local.citizens[index]={...Object.fromEntries(scalars),id:actorId};
     for(const key of ['body','psychology','position','skills'])
       local.citizens[index][key]=numbers(['citizens',index,key]);
   }

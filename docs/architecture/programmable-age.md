@@ -186,3 +186,19 @@ Between batches it yields to the scheduler so heartbeats can run during
 a crowded boundary. Recovery logs contain the phase and batch offset.
 Observers keep the previous committed snapshot until the new checkpoint
 is durable. Synchronous replay consumes the same sequence of operations.
+
+### Personal time and dense scenes
+
+A resident program can sample `world.minute`, the current frame endpoint
+on the world clock, and compare it with a personal numerical field on the
+next call. The guest loads numeric values in the first 96 root fields of
+the calling resident, plus the in-world ID. Additional fields remain
+available through pages. `world.log` shares the guest console buffer.
+These conveniences never expose platform time or external account IDs.
+
+At 24,576 objects the default alignment for newly planned actions grows
+from five to thirty world minutes. A fallback observation also aligns to
+that boundary. This reduces repeated planning on crowded ticks. Previously
+scheduled actions and explicit direct actions keep their deadlines.
+Residents can set `world.actionQuantumMinutes` to choose another cadence,
+including one for unaligned decisions. Timers still coalesce overdue calls.

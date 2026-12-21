@@ -39,3 +39,17 @@ test('dense planning shares boundaries without shortening work or changing direc
   assert.equal(startAction(w,d,spec,1).endsWorldMinute,7);
   assert.equal(first.endsWorldMinute,10);
 });
+
+test('large scenes align new plans with physics and retain direct timing and programmable cadence',()=>{
+  const w=createSovereignGenesis({realEpochMs:0});
+  while(w.objects.length<24576)w.objects.push({quantity:0});
+  const [a,b,c,d]=w.citizens;
+  const spec={type:'REST',planId:'p',durationMinutes:6};
+  const first=startAction(w,a,spec,1);
+  assert.equal(first.endsWorldMinute,30);
+  assert.equal(startAction(w,b,{...spec,durationMinutes:32},1).endsWorldMinute,60);
+  assert.equal(startAction(w,c,{...spec,planId:null},1).endsWorldMinute,7);
+  w.actionQuantumMinutes=5;
+  assert.equal(startAction(w,d,spec,1).endsWorldMinute,10);
+  assert.equal(first.endsWorldMinute,30);
+});

@@ -38,6 +38,10 @@ export function withWorld(input,develop){
   const log=(...args)=>{
     if(logs.length<4)logs.push(args.map(v=>String(v).slice(0,100)).join(' ').slice(0,160));
   };
+  // The resident sees the active simulation clock, never host wall time.
+  // Non-enumerable conveniences stay out of JSON copies and edit records.
+  if(!Object.hasOwn(local,'minute'))Object.defineProperty(local,'minute',{value:input.frame.to,writable:true,configurable:true});
+  if(!Object.hasOwn(local,'log'))Object.defineProperty(local,'log',{value:log,writable:true,configurable:true});
   const result=develop({...input,world,self:world.citizens[index],console:{log,info:log,warn:log,error:log}});
 
   if(result?.edits!==undefined&&!Array.isArray(result.edits))throw new Error('Expected an array of edits');
