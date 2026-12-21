@@ -232,10 +232,16 @@ function advancementReport(world,{clockTarget,...report}){
 }
 
 async function advanceInBatches(world,now,options){
-  const steps=advanceWorldSteps(world,now,{...options,batch:options.traceRecovery?4:24});
+  const steps=advanceWorldSteps(world,now,{...options,batch:options.traceRecovery?4:12});
+  let started=Date.now();
   for(const [phase,count] of steps){
     if(options.traceRecovery)console.log('CYMONIA_RECOVERY_BATCH',phase,count);
     await options.cooperate();
+    const now=Date.now();
+    if(now-started>1000)console.log('CYMONIA_SLOW_BOUNDARY',JSON.stringify({
+      minute:world.clock.worldMinute,nextPhase:phase,offset:count,elapsedMs:now-started,
+    }));
+    started=now;
   }
 }
 
