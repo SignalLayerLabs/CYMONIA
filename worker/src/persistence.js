@@ -579,6 +579,24 @@ async function validatePublicSnapshot(saved){
   }catch(error){throw new Error('knowledge_public_checkpoint_invalid',{cause:error});}
 }
 
+// Hand the network a complete gzip body before simulation work resumes.
+// Each JS stream pull would otherwise compete with the next CPU-heavy tick.
+// Limit temporary memory to 3 MiB plus one small base64 decoding window.
+export function observerGzipBody(encoded){
+  const marker=`${SNAPSHOT_ENCODING}:`;
+  const length=encoded.length-marker.length;
+  if(length>4*1024*1024||!encoded.startsWith(marker)||length%4)
+    return compressedSnapshotByteStream(encoded).stream;
+  const padding=encoded.endsWith('==')?2:encoded.endsWith('=')?1:0;
+  const bytes=new Uint8Array(length/4*3-padding);
+  for(let offset=0;offset<length;offset+=65536){
+    const start=marker.length+offset;
+    const block=encoded.slice(start,start+65536);
+    bytes.set(Uint8Array.fromBase64?Uint8Array.fromBase64(block):base64ToBytes(block),offset/4*3);
+  }
+  return bytes;
+}
+
 export function compressedSnapshotByteStream(encoded){
   const marker=`${SNAPSHOT_ENCODING}:`;
   const iterator=typeof encoded==='string'?[encoded][Symbol.iterator]():encoded[Symbol.iterator]();

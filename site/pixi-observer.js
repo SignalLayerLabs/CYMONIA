@@ -50,9 +50,11 @@ export class PixiObserverLayer{
       this.ready=true;
     }catch(error){console.warn('Pixi observer unavailable; Canvas fallback remains active.',error);this.app?.destroy(true,{children:true});this.app=null;this.failed=true;}
   }
-  setState(state,offsets=citizenDisplayOffsets(state)){this.state=state;this.citizenOffsets=offsets;this.visualIndex=canonicalVisualIndex(state);}
+  setState(state,offsets=citizenDisplayOffsets(state),index=canonicalVisualIndex(state),key=staticSceneKey(state)){
+    this.state=state;this.citizenOffsets=offsets;this.visualIndex=index;this.sceneKey=key;
+  }
   setOwnedCitizen(id){this.ownedCitizenId=id||null;}
-  staticSignature(state){return `${staticSceneKey(state)}|${this.art.revision}`;}
+  staticSignature(state){return `${this.sceneKey??staticSceneKey(state)}|${this.art.revision}`;}
   clearLayer(layer){for(const child of layer.removeChildren())child.destroy({children:true});}
   sprite(frame,size){const s=new globalThis.PIXI.Sprite(this.frames[frame]);s.anchor.set(.5,.94);s.scale.set(size/s.texture.width);return s;}
   rebuildStatic(){
@@ -121,7 +123,7 @@ export class PixiObserverLayer{
   screenPoint(x,y,elevation=0,camera){const p=point(x,y,elevation),origin=point(camera.x,camera.y);return{x:camera.width/2+(p.x-origin.x)*camera.zoom,y:camera.height/2+(p.y-origin.y)*camera.zoom};}
   ingestCanonicalEffects(events,camera){for(const e of events||[])if(e.type==='STRUCTURE_FRACTURED')this.transient?.ingest(e,(x,y)=>this.screenPoint(x,y,terrainAtPublic(this.state,x,y).elevation,camera));}
   render(state,camera,minute,{selected=null,follow=null,nowMs=performance.now()}={}){
-    if(!this.ready||!this.app)return false;if(this.state!==state||!this.visualIndex)this.visualIndex=canonicalVisualIndex(state);this.state=state;
+    if(!this.ready||!this.app)return false;if(this.state!==state||!this.visualIndex)this.setState(state);
     if(this.staticKey!==this.staticSignature(state))this.rebuildStatic();if(this.livingKey!==this.livingSignature(state))this.rebuildLiving();this.animateRiver(minute);this.ensureCitizens();
     const origin=point(camera.x,camera.y);this.root.scale.set(camera.zoom);this.root.position.set(camera.width/2-origin.x*camera.zoom,camera.height/2-origin.y*camera.zoom);this.hits=[];
     const hits=[];

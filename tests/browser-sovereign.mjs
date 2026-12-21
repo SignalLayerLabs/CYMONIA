@@ -150,6 +150,13 @@ await page.addInitScript(() => {
   };
 });
 
+let releaseAvatar;
+const avatarPending=new Promise(resolve=>{releaseAvatar=resolve;});
+await page.route('**/api/v2/avatar',async route=>{
+  await avatarPending;
+  await route.fulfill({status:401,body:'{}'});
+},{times:1});
+
 try {
   await page.goto(`${url}/`, {
     waitUntil: 'domcontentloaded',
@@ -171,6 +178,9 @@ try {
     { timeout: 10000 }
   );
 
+  // A slow GitHub login must not block the first live frame.
+  assert.equal(await page.locator('#worldLoader').evaluate(el=>el.classList.contains('ready')),true);
+  releaseAvatar();
   assert.ok(
     stateCalls >= 1,
     'canonical state endpoint must be requested'

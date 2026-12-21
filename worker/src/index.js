@@ -30,7 +30,7 @@ import {
   streamSnapshotArray,
   decodeWorldSnapshot,
   snapshotJsonStream,
-  compressedSnapshotByteStream,
+  observerGzipBody,
   estimateSnapshotRowWrites,
   createWriteBudget,
   reserveWriteBudget,
@@ -280,6 +280,14 @@ export async function advanceWorldWithGuest(world,nowMs,maxCatchup,maxOutage,opt
 }
 
 export class SovereignWorld {
+  // A new publication can change even at the same world minute. Give each
+  // installed public view its own validator, independent of in-flight physics.
+  set committedPublicSnapshot(encoded){
+    this.publicEncoded=encoded;
+    this.publicETag=encoded?`W/"${crypto.randomUUID()}"`:null;
+  }
+  get committedPublicSnapshot(){return this.publicEncoded;}
+
   constructor(ctx,env){
     this.ctx=ctx;
     this.env=env;
@@ -1765,6 +1773,9 @@ export class SovereignWorld {
       }
 
       if(this.committedPublicSnapshot){
+        const headers={'cache-control':'no-store','vary':'Accept-Encoding','etag':this.publicETag};
+        if(request.headers.get('if-none-match')===this.publicETag)
+          return new Response(null,{status:304,headers});
         const acceptsGzip=(request.headers.get('accept-encoding')||'').split(',').some(value=>{
           const [encoding,...parameters]=value.trim().toLowerCase().split(';');
           if(encoding.trim()!=='gzip')return false;
@@ -1774,12 +1785,11 @@ export class SovereignWorld {
         });
         return new Response(
           acceptsGzip
-            ?compressedSnapshotByteStream(this.committedPublicSnapshot).stream
+            ?observerGzipBody(this.committedPublicSnapshot)
             :snapshotJsonStream(this.committedPublicSnapshot),
           {encodeBody:'manual',headers:{
             'content-type':'application/json; charset=utf-8',
-            'cache-control':'no-store',
-            'vary':'Accept-Encoding',
+            ...headers,
             ...(acceptsGzip?{'content-encoding':'gzip'}:{})
           }}
         );

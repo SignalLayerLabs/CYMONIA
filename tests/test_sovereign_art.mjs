@@ -38,3 +38,15 @@ test('tall sprites retain their complete visible and selectable bounds at maximu
   assert.ok(b.y<400,'tree crown remains visible even when its ground anchor is below the viewport');
   assert.ok(b.y+b.height>900,'bounds include ground shadow');
 });
+
+test('scenery checks the inventory once and still clears space around shelters',()=>{
+  const base={worldId:'crowded',seed:123,objects:[]};
+  const tree=sceneEntries(base).find(e=>e.kind==='scenery');
+  let visits=0;
+  const item={get kind(){visits++;return 'resource_bundle';},quantity:1,holderId:'stock'};
+  const shelter={kind:'temporary_shelter',position:tree.position,quantity:1,condition:1};
+  const entries=sceneEntries({...base,objects:[item,shelter]});
+  assert.ok(visits<=2,'held inventory must not be rescanned at every tree');
+  assert.ok(!entries.some(e=>e.kind==='scenery'&&Math.hypot(e.position.x-tree.position.x,e.position.y-tree.position.y)<2));
+  assert.equal(staticSceneKey(base),staticSceneKey({...base,objects:[item]}));
+});

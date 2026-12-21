@@ -33,17 +33,21 @@ export function citizenSprite(c){
 }
 
 export function staticSceneKey(w){
-  return JSON.stringify([w?.worldId,w?.seed,(w?.resourceDeposits||[]).map(d=>[d.id,d.quantity>0,d.position,d.type]),(w?.objects||[]).map(o=>[o.id,o.quantity,o.condition,o.position,o.holderId,o.kind,o.material,o.temperatureC??o.temperature,o.burning]),(w?.projects||[]).map(p=>[p.id,p.status,p.site,p.workDoneMinutes,p.workRequiredMinutes]),(w?.buildings||[]).map(b=>[b.id,b.position,b.condition,b.massKg,b.designId])]);
+  return JSON.stringify([w?.worldId,w?.seed,(w?.resourceDeposits||[]).map(d=>[d.id,d.quantity>0,d.position,d.type]),(w?.objects||[]).filter(o=>o.quantity>0&&(!o.holderId||o.kind==='temporary_shelter')).map(o=>[o.id,o.quantity,o.condition,o.position,o.holderId,o.kind,o.material,o.temperatureC??o.temperature,o.burning,o.massKg,o.massPerUnitKg]),(w?.projects||[]).map(p=>[p.id,p.status,p.site,p.workDoneMinutes,p.workRequiredMinutes]),(w?.buildings||[]).map(b=>[b.id,b.position,b.condition,b.massKg,b.designId])]);
 }
 export function sceneEntries(w,{decorations=true}={}){
   const entries=[],seed=seedOfWorld(w);
   const add=(kind,id,position,frame,size,extra={})=>{if(position)entries.push({kind,id,position,frame,size,...extra});};
   if(decorations){
+    const structures=[
+      ...(w.buildings||[]).filter(b=>b.massKg>0&&b.condition>0),
+      ...(w.objects||[]).filter(o=>o.kind==='temporary_shelter'&&o.quantity>0)
+    ];
     // Seeded scenery is a visual expression of terrain, never a new resource.
     for(let y=2;y<99;y+=2.4)for(let x=2;x<99;x+=2.4){
       const n=artHash(`${seed}|${x.toFixed(1)}|${y.toFixed(1)}`),px=x+(n-.5)*1.8,py=y+(artHash(`${n}y`)-.5)*1.8,t=terrainAtPublic(w,px,py);
       const camp=Math.hypot(px-50,py-50)<14;
-      const nearStructure=[...(w.buildings||[]).filter(b=>b.massKg>0&&b.condition>0),...(w.objects||[]).filter(o=>o.kind==='temporary_shelter'&&o.quantity>0)].some(b=>b.position&&Math.hypot(b.position.x-px,b.position.y-py)<2);
+      const nearStructure=structures.some(b=>b.position&&Math.hypot(b.position.x-px,b.position.y-py)<2);
       if(nearStructure)continue;
       if((t.kind==='forest'&&n>.17)||(t.kind==='meadow'&&!camp&&n>.84))add('scenery',null,{x:px,y:py},n>.76?2:n>.47?1:0,53+n*38);
       else if(t.kind==='rocky'&&n>.66)add('scenery',null,{x:px,y:py},3,28+n*28);
@@ -190,17 +194,29 @@ export class MedievalArt{
     const ctx=flat.getContext('2d'),img=ctx.createImageData(n,n),seed=seedOfWorld(w),samples=129,field=[];
     for(let y=0;y<samples;y++)for(let x=0;x<samples;x++)field.push(terrainAtPublic(w,x/128*100,y/128*100));
     let rng=seed>>>0;const noise=()=>{rng=(Math.imul(rng,1664525)+1013904223)>>>0;return rng/4294967296;};
-    for(let y=0;y<n;y++){const wy=y/(n-1)*100,river=riverCenterXPublic(w,wy);for(let x=0;x<n;x++){
-      const wx=x/(n-1)*100,fx=wx/100*128,fy=wy/100*128,ix=Math.min(127,Math.floor(fx)),iy=Math.min(127,Math.floor(fy)),a=field[iy*samples+ix],b=field[iy*samples+ix+1],c=field[(iy+1)*samples+ix],d=field[(iy+1)*samples+ix+1],u=fx-ix,v=fy-iy;
-      const mix=k=>(a[k]*(1-u)+b[k]*u)*(1-v)+(c[k]*(1-u)+d[k]*u)*v;
-      const elevation=mix('elevation'),moisture=mix('moisture'),grain=(noise()-.5)*17,patch=Math.sin(wx*.34+Math.sin(wy*.2))*Math.cos(wy*.43)*4;
-      let color=[117+elevation*15-moisture*17,132+elevation*7-moisture*14,72+elevation*5];
-      const dist=Math.abs(wx-river),shore=clamp((2.35-dist)/1.3,0,1);
-      color=color.map((c,i)=>c*(1-shore)+[161,151,110][i]*shore);
-      const water=clamp((1.18-dist)*8,0,1),deep=clamp(1-dist/1.18,0,1);
-      color=color.map((c,i)=>c*(1-water)+([82,133,132][i]-deep*[43,32,21][i])*water);
-      const idx=(y*n+x)*4;for(let k=0;k<3;k++)img.data[idx+k]=clamp(color[k]+grain+patch,0,255);img.data[idx+3]=255;
-    }}
+    // Keep interpolation and shore blending scalar. Allocating arrays and
+    // closures per texel creates millions of short-lived objects on startup.
+    const blend=(base,sand,sea,shore,water)=>(base*(1-shore)+sand*shore)*(1-water)+sea*water;
+    const interpolate=(a,b,c,d,u,v)=>(a*(1-u)+b*u)*(1-v)+(c*(1-u)+d*u)*v;
+    for(let y=0;y<n;y++){
+      const wy=y/(n-1)*100,river=riverCenterXPublic(w,wy);
+      const fy=wy/100*128,iy=Math.min(127,Math.floor(fy)),v=fy-iy;
+      const phase=Math.sin(wy*.2),amplitude=Math.cos(wy*.43);
+      for(let x=0;x<n;x++){
+        const wx=x/(n-1)*100,fx=wx/100*128,ix=Math.min(127,Math.floor(fx)),u=fx-ix;
+        const i=iy*samples+ix,a=field[i],b=field[i+1],c=field[i+samples],d=field[i+samples+1];
+        const elevation=interpolate(a.elevation,b.elevation,c.elevation,d.elevation,u,v);
+        const moisture=interpolate(a.moisture,b.moisture,c.moisture,d.moisture,u,v);
+        const grain=(noise()-.5)*17,patch=Math.sin(wx*.34+phase)*amplitude*4;
+        const dist=Math.abs(wx-river),shore=clamp((2.35-dist)/1.3,0,1);
+        const water=clamp((1.18-dist)*8,0,1),deep=clamp(1-dist/1.18,0,1);
+        const idx=(y*n+x)*4;
+        img.data[idx]=blend(117+elevation*15-moisture*17,161,82-deep*43,shore,water)+grain+patch;
+        img.data[idx+1]=blend(132+elevation*7-moisture*14,151,133-deep*32,shore,water)+grain+patch;
+        img.data[idx+2]=blend(72+elevation*5,110,132-deep*21,shore,water)+grain+patch;
+        img.data[idx+3]=255;
+      }
+    }
     ctx.putImageData(img,0,0);
     if(this.grass){ctx.globalCompositeOperation='soft-light';ctx.globalAlpha=.8;const pattern=ctx.createPattern(this.grass,'repeat');pattern.setTransform(new DOMMatrix().scale(.34));ctx.fillStyle=pattern;ctx.fillRect(0,0,n,n);ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;}
     // Fine stones, grass blades and shore glints remain baked into the terrain cache.
