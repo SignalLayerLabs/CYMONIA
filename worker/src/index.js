@@ -96,7 +96,7 @@ const VERIFIED_BACKING_KEY='knowledge-backing-proof-v1';
 function json(data,status=200,headers={}){
   return new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 }
-function modelDecision(answer){
+function modelDecision(answer,development=false){
   const result=answer?.result??answer;
   const payload=result?.response??result;
   // GLM exposes the chat completion schema. Only assistant content can
@@ -104,16 +104,25 @@ function modelDecision(answer){
   if(Array.isArray(payload?.choices)){
     const message=payload.choices[0]?.message;
     if(message?.role!=='assistant'||message.refusal||!message.content)throw new Error('ai_decision_missing');
-    return parseJsonText(message.content);
+    return parseJsonText(message.content,development);
   }
-  return parseJsonText(payload);
+  return parseJsonText(payload,development);
 }
-function parseJsonText(value){
+function parseJsonText(value,development){
   if(value&&typeof value==='object'&&!Array.isArray(value))return value;
   const raw=String(value||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
   const start=raw.indexOf('{'),end=raw.lastIndexOf('}');
   if(start<0||end<start)throw new Error('ai_json_missing');
-  return JSON.parse(raw.slice(start,end+1));
+  const json=raw.slice(start,end+1);
+  try{return JSON.parse(json);}
+  catch(error){
+    if(!development)throw error;
+    // Some generated JS contains literal line breaks in JSON strings. Escape
+    // only those characters. Never reconstruct missing code or delimiters.
+    const normalized=json.replace(/"(?:[^"\\]|\\.)*"/gs,quoted=>quoted
+      .replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/\t/g,'\\t'));
+    return JSON.parse(normalized);
+  }
 }
 function utcDay(ms=Date.now()){return new Date(ms).toISOString().slice(0,10);}
 function ensureRuntime(world){
@@ -281,6 +290,20 @@ export async function advanceWorldWithGuest(world,nowMs,maxCatchup,maxOutage,opt
     });
   }
   return advancementReport(world,progress);
+}
+
+function acceptsGzip(request){
+  return (request.headers.get('accept-encoding')||'').split(',').some(value=>{
+    const [encoding,...parameters]=value.trim().toLowerCase().split(';');
+    if(encoding.trim()!=='gzip')return false;
+    const quality=parameters.find(parameter=>parameter.trim().startsWith('q='));
+    const q=quality===undefined?1:Number(quality.trim().slice(2));
+    return q>0&&q<=1;
+  });
+}
+
+function snapshotHeaders(tag){
+  return {'cache-control':'no-store','vary':'Accept-Encoding','etag':tag};
 }
 
 export class SovereignWorld {
@@ -1475,7 +1498,7 @@ export class SovereignWorld {
           const cost=Math.max(1,inFlight.prepaid+budget.usedNeurons-before);
           runtime.developmentCost=.8*(runtime.developmentCost??cost)+.2*cost;
         }
-        const decision=modelDecision(answer);
+        const decision=modelDecision(answer,true);
         if(typeof decision?.action!=='string')throw new Error('development_invalid_json');
         const citizen=world.citizens.find(c=>c.id===inFlight.citizenId&&c.alive);
         if(!citizen){runtime.developmentStatus='actor_unavailable';return false;}
@@ -1486,13 +1509,20 @@ export class SovereignWorld {
           world.programmableAge?.journal.at(-1)?.type==='WORLD_PROGRAM_RAN'))
           runtime.developmentCursor=6*(Math.floor(inFlight.cursor/6)+1);
         runtime.developmentStatus=changed?'recorded':decision.action==='pass'?'passed':'no_change';
+        delete runtime.developmentIssue;
         runtime.lastDevelopmentFailureRealMs=0;
         return changed;
       }catch(error){
         runtime.lastDevelopmentFailureRealMs=Date.now();
         runtime.developmentStatus=error?.message==='development_ai_timeout'?'timeout':
           inFlight.outcome.error?'provider_error':'decision_error';
-        console.error('CYMONIA_DEVELOPMENT_DEFERRED',String(error?.message||error).slice(0,200));
+        // Emit only a category. Provider content and personal data stay out
+        // of health responses, including when JSON.parse includes a snippet.
+        runtime.developmentIssue=runtime.developmentStatus!=='decision_error'?runtime.developmentStatus:
+          error instanceof SyntaxError||error?.message==='ai_json_missing'?'invalid_json':
+          error?.message==='ai_decision_missing'?'no_content':
+          error?.message==='development_invalid_json'?'missing_action':'turn_error';
+        console.error('CYMONIA_DEVELOPMENT_DEFERRED',runtime.developmentIssue);
         return false;
       }
     }
@@ -1529,6 +1559,8 @@ export class SovereignWorld {
     // A catalog of unfinished reading goals caused new authors to repeat the
     // same search. Share actual source and measured outcomes instead.
     delete context.projects;
+    if(['invalid_json','missing_action'].includes(runtime.developmentIssue))
+      context.formatReminder='Return one complete JSON object with a string action. Keep code short. Escape quotes and line breaks in body.';
     const messages=[{role:'system',content:DEVELOPMENT_PROMPT},{role:'user',content:JSON.stringify(context)}];
     const reserve=reserveNeurons(budget,estimateReservation(model,JSON.stringify(messages),DEVELOPMENT_COMPLETION_TOKENS,config.rates),'normal',config.limits);
     if(!reserve.ok)return false;
@@ -1671,7 +1703,15 @@ export class SovereignWorld {
       remaining:this.ctx.getWebSockets().length
     }));
   }
-  async fetch(request){
+  // Transport only the committed public projection. A bounded byte message
+  // lets the front worker serve the network after the simulation resumes.
+  async observerSnapshot(path,tag){
+    if(path!=='/state'&&path!=='/scene')throw new Error('Expected a public snapshot');
+    const headers={'accept-encoding':'gzip'};
+    if(tag)headers['if-none-match']=tag;
+    return this.fetch(new Request('https://cymonia.internal/world'+path,{headers}),true);
+  }
+  async fetch(request,packet=false){
     this.lastIncomingRequestRealMs=Date.now();
     const url=new URL(request.url),path=url.pathname.replace(/^\/world/,'')||'/';
     if(request.method==='GET'&&path==='/runtime-heartbeat'&&(this.initializing||!this.world)&&
@@ -1708,6 +1748,7 @@ export class SovereignWorld {
         development:{
           enabled:this.env?.PROGRAMMABLE_AGE==='true',
           requested_at_minute:runtime.lastDevelopmentWorldMinute??null,
+          issue:runtime.developmentIssue,
           status:runtime.developmentStatus==='requested'&&!this.developmentInference?'interrupted':runtime.developmentStatus??null,
         },
         ai_budget:{
@@ -1805,26 +1846,17 @@ export class SovereignWorld {
         const scene=path==='/scene'&&firstScenes.get(this.durablePublicSnapshot);
         const snapshot=scene||this.committedPublicSnapshot;
         const tag=scene?this.publicETag.replace('W/"','W/"scene-'):this.publicETag;
-        const headers={'cache-control':'no-store','vary':'Accept-Encoding','etag':tag};
+        const headers=snapshotHeaders(tag);
         if(request.headers.get('if-none-match')===tag)
-          return new Response(null,{status:304,headers});
-        const acceptsGzip=(request.headers.get('accept-encoding')||'').split(',').some(value=>{
-          const [encoding,...parameters]=value.trim().toLowerCase().split(';');
-          if(encoding.trim()!=='gzip')return false;
-          const quality=parameters.find(parameter=>parameter.trim().startsWith('q='));
-          const q=quality===undefined?1:Number(quality.trim().slice(2));
-          return q>0&&q<=1;
-        });
-        return new Response(
-          acceptsGzip
-            ?observerGzipBody(snapshot)
-            :snapshotJsonStream(snapshot),
-          {encodeBody:'manual',headers:{
-            'content-type':'application/json; charset=utf-8',
-            ...headers,
-            ...(acceptsGzip?{'content-encoding':'gzip'}:{})
-          }}
-        );
+          return packet?{tag}:new Response(null,{status:304,headers});
+        const gzip=acceptsGzip(request);
+        const body=gzip?observerGzipBody(snapshot):snapshotJsonStream(snapshot);
+        if(packet&&body instanceof Uint8Array)return {tag,bytes:body};
+        // Oversized snapshots keep the original bounded streaming path.
+        return new Response(body,{encodeBody:'manual',headers:{
+          'content-type':'application/json; charset=utf-8',...headers,
+          ...(gzip?{'content-encoding':'gzip'}:{})
+        }});
       }
 
       return json({
@@ -1924,7 +1956,19 @@ export default {
     if(url.pathname==='/runtime-heartbeat')return json({ok:false,error:'not_found'},404);
     const id=env.WORLD.idFromName('canonical-v2'),stub=env.WORLD.get(id),routed=new URL(request.url);
     routed.pathname=`/world${url.pathname}`;
-    try{return await stub.fetch(new Request(routed,request));}
+    try{
+      if(request.method==='GET'&&(url.pathname==='/state'||url.pathname==='/scene')&&
+        acceptsGzip(request)&&typeof stub.observerSnapshot==='function'){
+        const packet=await stub.observerSnapshot(url.pathname,request.headers.get('if-none-match'));
+        if(packet instanceof Response)return packet;
+        const headers=snapshotHeaders(packet.tag);
+        if(!packet.bytes)return new Response(null,{status:304,headers});
+        return new Response(packet.bytes,{encodeBody:'manual',headers:{
+          ...headers,'content-type':'application/json; charset=utf-8','content-encoding':'gzip'
+        }});
+      }
+      return await stub.fetch(new Request(routed,request));
+    }
     catch(error){
       if(!String(error?.message||error).includes('Exceeded allowed rows read in Durable Objects free tier'))throw error;
       const now=Date.now(),retryAt=nextUtcDayStart(now);

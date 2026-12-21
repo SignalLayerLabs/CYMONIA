@@ -76,3 +76,36 @@ test('the first scene is a small projection of the committed view and cold start
   const {instance:restored}=await wake(storage);
   assert.deepEqual(await read(restored,'scene'),full);
 });
+
+test('the production front worker serves a bounded public snapshot in one RPC message and preserves validators',async t=>{
+  const {default:worker}=await import('../worker/src/index.js');
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage);
+  const transfers=[];
+  const stub={
+    async observerSnapshot(path,tag){
+      const packet=await instance.observerSnapshot(path,tag);
+      transfers.push(packet);
+      return packet;
+    },
+    fetch(request){return instance.fetch(request);}
+  };
+  const env={WORLD:{idFromName:name=>name,get:()=>stub}};
+  const request=(path,headers={})=>worker.fetch(new Request('https://internal/'+path,{headers}),env);
+  const gzip=await request('state',{'accept-encoding':'gzip, br'});
+  assert.equal(transfers.length,1);
+  assert.ok(transfers[0].bytes instanceof Uint8Array);
+  assert.equal(gzip.headers.get('content-encoding'),'gzip');
+  const decoded=await new Response(gzip.body.pipeThrough(new DecompressionStream('gzip'))).json();
+  assert.equal(decoded.world.worldId,instance.world.worldId);
+  const tag=gzip.headers.get('etag');
+  assert.ok(tag);
+  const cached=await request('state',{'accept-encoding':'gzip','if-none-match':tag});
+  assert.equal(cached.status,304);
+  assert.equal(cached.headers.get('etag'),tag);
+  assert.equal(transfers[1].bytes,undefined);
+  const plain=await request('state',{'accept-encoding':'gzip;q=0'});
+  assert.deepEqual(await plain.json(),decoded);
+  assert.equal(transfers.length,2);
+  await assert.rejects(instance.observerSnapshot('runtime-heartbeat',null),/public snapshot/);
+});

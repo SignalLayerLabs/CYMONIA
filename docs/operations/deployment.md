@@ -51,6 +51,8 @@ A scheduled Worker sends heartbeats to the Durable Object. Alarms and a local ti
 
 Snapshot persistence uses a 40,000-row soft daily budget and a 60,000-row emergency ceiling, both below the 100,000 free-tier account ceiling. The remaining capacity is intentional headroom for alarms, SQLite index effects, migrations, and other account-level Durable Object writes.
 
+The Worker entrypoint in `worker/src/world-worker.js` delegates alarms, HTTP and WebSocket handling to the same SQLite-backed runtime. Compressed public snapshots up to 3 MiB pass to the front Worker as one binary RPC result. This decouples network delivery from the simulation event loop. Larger responses retain bounded streaming. The RPC accepts only the scene and state paths. Plain responses and conditional requests keep the same public contract.
+
 The Observer first requests `/api/v2/scene`. When a compact map is available it requests `/api/v2/state` immediately for the remaining details. Subsequent polls revalidate the last public snapshot every ten seconds. `ObserverConnection` preserves world identity, rejects clock regression and keeps rendering the last confirmed state while reconnecting.
 
 WebSocket support is quarantined from production after repeated `1006` abnormal closures were reproduced both through Pages and through the direct Sovereign Worker endpoint while canonical REST health continued to advance and persist successfully. The server-side WebSocket implementation remains available for isolated diagnostics, but deployment correctness no longer depends on it. See [Realtime transport quarantine](direct-websocket-topology.md).
