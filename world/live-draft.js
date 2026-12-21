@@ -8,6 +8,20 @@ export function withWorld(input,develop){
     local[key]??=[];
     local[key].length=length;
   }
+  // Opt-in snapshots share the regular edit tracker. Assemble sparse parents
+  // inside the VM so a high index does not inflate the transport payload.
+  for(const view of input.views??[]){
+    if(!view.mount)continue;
+    const {path,value}=view;
+    let parent=local;
+    for(let i=0;i<path.length-1;i++){
+      const key=path[i];
+      if(!Object.hasOwn(parent,key)||parent[key]==null)
+        parent[key]=typeof path[i+1]==='number'?[]:{};
+      parent=parent[key];
+    }
+    parent[path.at(-1)]=structuredClone(value);
+  }
   const edits=[];
   const proxies=new WeakMap();
   function track(target,path){

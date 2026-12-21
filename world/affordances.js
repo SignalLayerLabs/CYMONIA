@@ -1,4 +1,4 @@
-import {rememberedPreference} from './civilization.js';
+import {rememberedPreference,chosenJourney} from './civilization.js';
 import {holderCandidates} from './decision-objects.js';
 import {knows,knowsEntity} from './epistemics.js';
 import {ensureCognitionState,outcomeModifier} from './cognition-state.js';
@@ -70,6 +70,8 @@ function spatialContext(world,citizen,at){
 }
 
 export function explorationTarget(world,citizen,at=world.clock.worldMinute){
+  const journey=chosenJourney(citizen);
+  if(journey)return {x:journey.x,y:journey.y};
   const map=citizen.explorationMap||{},cycle=Math.floor(Number(at||0)/90),candidates=[];
   const spatial=spatialContext(world,citizen,at);
   for(let cy=0;cy<10;cy++)for(let cx=0;cx<10;cx++){
@@ -458,10 +460,10 @@ function scoringContext(world,citizen,at){
   const desired=new Set(persistent?.actionBias||legacy?.actionTypes||[]);
   const focus=citizen.cognition.life?.focusAction;
   if(focus)desired.add(focus);
-  return {state,persistent,desired,activation:neuralScratch()};
+  return {state,persistent,desired,journey:chosenJourney(citizen),activation:neuralScratch()};
 }
 
-function scoreCandidate(citizen,candidate,at,{state,persistent,desired,activation}){
+function scoreCandidate(citizen,candidate,at,{state,persistent,desired,journey,activation}){
   const psychology=citizen.psychology||{},rel=relation(citizen,candidate.targetId);
   const actions=candidate.proposal.actions||[];
   const actionAligned=actions.some(action=>desired.has(action.type));
@@ -469,7 +471,8 @@ function scoreCandidate(citizen,candidate,at,{state,persistent,desired,activatio
   const conceptAligned=Boolean(persistent?.focus&&(candidate.proposal.concepts||[]).includes(persistent.focus));
   const intentFamilies={explore:['explore'],understand:['experiment','transform'],share:['communicate','teach','transfer'],cooperate:['cooperate','transfer','communicate','build'],care:['care'],construct:['build','gather','transform','workshop'],adapt:['explore','experiment','transform']};
   const intentAligned=Boolean(persistent&&intentFamilies[persistent.intent]?.includes(candidate.family));
-  const strategy=actionAligned||partnerAligned||conceptAligned||intentAligned?1:0;
+  const pursuing=journey&&candidate.family==='explore';
+  const strategy=actionAligned||partnerAligned||conceptAligned||intentAligned||pursuing?1:0;
   const candidateCooldown=Number(state.cooldowns?.[candidate.key]?.untilWorldMinute||0)>at;
   const familyCooldown=Number(state.cooldowns?.[`family:${candidate.family}`]?.untilWorldMinute||0)>at;
   const cooldown=candidateCooldown||familyCooldown?1:0;

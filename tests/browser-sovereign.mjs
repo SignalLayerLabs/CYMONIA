@@ -375,7 +375,8 @@ try {
       effects:[{path:'citizens.0.psychology.curiosity',before:0.2,after:0.6}]}],
     files:[{path:'/workspace/climate.js',hash:sourceHash}],
     versions:[{revision:1,parent:0,authorId:recoveredId,changes:[{path:'/workspace/climate.js',hash:sourceHash}]}],
-    journal:[{type:'WORLD_RULE_EXECUTED',actorId:recoveredId,worldMinute:20,path:'/workspace/climate.js'}]
+    journal:[{type:'SOFTWARE_TEST_PASSED',preview:true,actorId:recoveredId,worldMinute:20},
+      {type:'WORLD_RULE_EXECUTED',actorId:recoveredId,worldMinute:20,path:'/workspace/climate.js'}]
   };
   await page.route(`**/api/v2/age/source/${sourceHash}`,route=>route.fulfill({json:{ok:true,source}}));
   liveWorld.environment={...liveWorld.environment,temperatureC:18.75};
@@ -388,6 +389,7 @@ try {
   assert.deepEqual(pixel,[255,0,0,255]);
   await page.locator('#programmableOpen').click();
   assert.match(await page.locator('#programmableSummary').innerText(),/4 executions/);
+  assert.match(await page.locator('#programmableSummary').innerText(),/Previewed a program without applying changes/);
   assert.match(await page.locator('.age-delta').first().innerText(),/0.2 → 0.6/);
   assert.match(await page.locator('.age-app').innerText(),/7 executions/);
   assert.match(await page.locator('.age-app').innerText(),/Output · <img src=x>/);
@@ -402,12 +404,13 @@ try {
   assert.match(await page.locator('#programmableSummary').innerText(),/18\.75/);
 
   liveWorld.civilization={eventId:'lesson',worldMinute:20,recipients:2,livingRecipients:2,
-    teaching:'A shared teaching',currentTeaching:'A shared teaching',
+    exploration:{pursuing:1,returned:2},teaching:'A shared teaching',currentTeaching:'A shared teaching',
     statements:[{eventId:'v1',actorId:recoveredId,text:'<script>test</script>',worldMinute:22}]};
   await page.goto(`${url}/?view=civilization`,{waitUntil:'domcontentloaded'});
   await page.locator('.civilization-record').waitFor();
   assert.equal(await page.locator('#historyCategory').inputValue(),'civilization');
   assert.match(await page.locator('#historyTimeline').innerText(),/A shared teaching/);
+  assert.match(await page.locator('#historyTimeline').innerText(),/1 with a destination · 2 with a recorded arrival/);
   assert.match(await page.locator('#historyTimeline .dialogue-line').innerText(),/<script>test/);
   assert.equal(await page.locator('#historyTimeline script').count(),0);
   await page.locator('#historySearch').fill('absent text');

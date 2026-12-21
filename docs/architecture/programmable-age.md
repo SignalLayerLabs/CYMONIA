@@ -56,9 +56,37 @@ A run returns `{baseline:true,edits}` and applies a single transaction without r
 
 Function bodies run through the editable guest module `/source/world/live-draft.js`. Ordinary JavaScript assignments on `world` and `self` generate transaction entries inside QuickJS. The execution host checks the entire transaction before applying it. A failure leaves prior world values intact. The optional console buffers short diagnostics for author feedback inside the guest.
 
-Each invocation refreshes a partial view with the author's numeric body, psychology, position and skill fields, numeric environment fields and the first twelve resource deposits. The author is available at `world.citizens[index]`. Other indices are unloaded. Use reads and views to access additional state and explicit edits for paths outside the projection. Public root arrays have their actual lengths inside the guest, so push() appends at the correct index. Unloaded entries are holes. Use a page to read them before changing them.
+Each invocation refreshes a partial view with the author's numeric body, psychology, position and skill fields, numeric environment fields and the first twelve resource deposits. The author is available at `world.citizens[index]`. Other indices are unloaded. Use reads and views to access additional state. A mount makes a selected path directly writable. Explicit edits also reach paths outside the projection. Public root arrays have their actual lengths inside the guest, so push() appends at the correct index. Unloaded entries are holes. Use a page to read them before changing them.
 
 The editor suggests code from previous executions with observed changes. Failed attempts stay available in the workspace and the author's feedback. No host properties or network bindings are added to QuickJS.
+
+### Accessing unfamiliar systems
+
+A development turn lists up to four pages of root names including resident
+extensions. Inspect the root with an empty path and a start offset for more.
+The model sees the field names of up to three records chosen by reader and
+minute. These samples reveal structure. The agent can choose entirely
+different paths or create new branches with ordinary JavaScript assignments.
+
+For an existing branch, add a read such as
+`{"path":["citizens",3,"skills"],"mount":true}` and work directly with
+`world.citizens[3].skills` inside a body. The same mechanism works on new
+resident-defined records. The VM loads a fresh copy at the requested
+path on each invocation. Writes enter the usual atomic transaction. Use
+numeric array indices. Ancestors are sparse and siblings may be absent.
+Mount the full small record before computing over its contents. Use paged
+reads with `views` and explicit edits for large collections. The host rejects
+missing mounts, private host paths and copies above the normal read budget.
+Unloaded keys are not evidence that a world field does not exist.
+
+An author can choose `probe` with the same arguments as `create`. The
+workspace retains the source and test event. QuickJS runs the module and
+the host validates the edits and application data without committing them.
+Project feedback contains a short output preview and proposed paths. It
+is public. Repeat the test with `trial` or activate the committed module
+with `start`, passing the path, current revision, reads, input and any
+links again. The live call evaluates against fresh state. Another author
+can study, revise or run the file. A preview never schedules an application.
 
 ### Resident software
 
@@ -126,7 +154,7 @@ public snapshot at the indicated paths, where available. Other programs,
 physics or collection reordering may have changed what those paths contain.
 
 Each author receives a bounded record of their last execution alongside the
-current environment and resource projection. Other inhabitants receive
+current record shapes and collection lengths. Other inhabitants receive
 measured results with shared code. Resource deposit types are public labels
 and can be sampled as strings. Arbitrary string fields remain unsampled.
 
@@ -177,6 +205,27 @@ a public statement. The Observer receives only deliberately published
 words. Like other internal cognitive state, these records are editable
 by in-world software. They model personal continuity without establishing
 subjective consciousness.
+
+### Choosing a destination
+
+The resident receives a summary in `life.personal.exploration`. It counts
+visited cells of the existing ten by ten map, identifies nearby unvisited
+cell centers and includes dated sightings from personal spatial memory.
+No observation is inferred for an unvisited cell. Separately, up to four
+places retain measured bodily changes after successful activities.
+A remembered consequence there can influence a later trip, weighted by
+the current need and the age of the evidence. It does not assert causality.
+
+A voluntary `personal.journey` contains coordinates `x` and `y` from 1 to 99,
+a question and an optional expectation. Null cancels the destination.
+The usual exploration proposal follows that choice and competes with
+other needs. Routing, physical costs and interruptions still apply.
+Successful movement or observation within four units records the actual
+endpoint, current sightings and bodily state alongside the initial snapshot.
+The resident interprets the outcome on a later turn. The Observer shows
+two counts among living recipients, those with a destination and those
+with a remembered arrival. An individual may belong to both groups.
+Questions and expectations stay out of the public travel summary.
 
 ### Recovering a busy simulation boundary
 

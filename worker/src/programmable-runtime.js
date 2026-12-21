@@ -85,6 +85,38 @@ function sharedCode(age){
   return examples;
 }
 
+function rootNames(world){
+  // Include recent extensions beyond the first page. Larger directories
+  // remain fully navigable through inspect with an empty path and start.
+  const names=[];
+  let start=0;
+  do{
+    const page=readWorldPages(world,[{path:[],start,limit:24}])[0];
+    for(const entry of page.entries)names.push(entry.key);
+    start=page.next;
+  }while(start!==null&&start<96);
+  return names;
+}
+
+// Show structure, without volunteering the contents of strangers' records.
+// The starting point changes with the reader and time, including extensions.
+function worldSchemas(world,keys,actorId){
+  const schemas=[];
+  const offset=hash32(actorId+'|'+world.clock.worldMinute)%keys.length;
+  for(let i=0;i<keys.length&&schemas.length<3;i++){
+    const key=keys[(i+offset)%keys.length],value=world[key];
+    if(!value||typeof value!=='object')continue;
+    const path=[key];
+    if(Array.isArray(value)){
+      if(!value.length)continue;
+      path.push((offset+i)%value.length);
+    }
+    const page=readWorldPages(world,[{path,start:0,limit:8}])[0];
+    if(page.entries?.length)schemas.push({path,fields:page.entries.map(e=>e.key)});
+  }
+  return schemas;
+}
+
 // A small, fresh projection for direct JS assignment. All other paths
 // remain available through pages. Never send complete citizen records.
 function localState(world,actorId){
@@ -159,9 +191,10 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     return discoverProgramming(world,actor,sourceRevision);
   }
 
-  function context(world,actor){
+  function context(world,actor,{deliberating=false}={}){
     const age=world.programmableAge,project=age?.projects[actor.id];
     const {index,local,lengths}=localState(world,actor.id);
+    const availableWorldKeys=rootNames(world);
     const previous=age?.releases?.findLast(r=>r.actorId===actor.id&&r.firstExecutionWorldMinute!=null);
     const lastAttempt=world.runtime?.developmentAttempts?.find(item=>item.actorId===actor.id);
     const facts=(actor.plans||[]).slice(-5).map(plan=>({status:plan.status,activity:plan.affordanceFamily,
@@ -176,12 +209,13 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
         recentWork:facts},
       lastExecution:previous?{minute:previous.firstExecutionWorldMinute,revision:previous.revision,
         changes:previous.changes?.slice(0,10),effects:previous.effects?.slice(0,8)}:undefined,
-      currentWorld:{lengths,environment:local.environment,resourceDeposits:local.resourceDeposits},
+      currentWorld:deliberating?{lengths,schemas:worldSchemas(world,availableWorldKeys,actor.id)}:
+        {lengths,environment:local.environment,resourceDeposits:local.resourceDeposits},
       sharedCode:sharedCode(age),
       applications:(age?.applications||[]).slice(-12).map(({path,name,revision,intervalMinutes,output,fault})=>
         ({path,name,revision,intervalMinutes,output:JSON.stringify(output).slice(0,160),fault:fault?.slice(0,160)})),
       applicationPaths:(age?.applications||[]).map(app=>app.path),
-      availableWorldKeys:readWorldPages(world,[{path:[],start:0,limit:24}])[0].entries.map(e=>e.key),
+      availableWorldKeys,
       revision:age?.revision??0,sourceRevision,minute:world.clock.worldMinute,
       discovered:Boolean(age),
       ...(lastAttempt?{lastAttempt}:{}),
@@ -208,7 +242,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
 
   // The writer serializes application calls. No state or output is committed
   // until the guest result, world transaction and storage budget all pass.
-  async function invoke(world,actor,app,previous,{start=false,scheduled=false,input=null}={}){
+  async function invoke(world,actor,app,previous,{start=false,scheduled=false,preview=false,input=null}={}){
     const age=world.programmableAge,revision=age.revision,at=world.clock.worldMinute;
     const frame=worldInput(world,start?at:app.lastExecutionWorldMinute,at,app.reads,sourceFiles,app.sourceReads,actor.id);
     const outputs=Object.fromEntries(app.links.map(path=>[path,age.applications?.find(a=>a.path===path)?.output??null]));
@@ -231,6 +265,11 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     if(new TextEncoder().encode(JSON.stringify(applications)).length>1024*1024)
       throw new Error('Application data exceeds the shared checkpoint budget');
     const {path,hash,name}=app;
+    if(preview){
+      recordDevelopment(world,actor,'SOFTWARE_TEST_PASSED',{path,revision,component:'application',preview:true});
+      return 'Preview '+path+' · '+JSON.stringify(next.output).slice(0,320)+' · would change '+
+        (next.changes.join(', ')||'no fields');
+    }
     const observe=trackEffects(world,result.edits);
     let release;
     if(start){
@@ -331,13 +370,14 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
           recordDevelopment(world,actor,'SOFTWARE_SOURCE_READ',{path,start,column});
           break;
         }
+        case 'trial':
         case 'start':
         case 'use':
         case 'stop': {
           path=guestPath(decision.path);
           if(decision.revision!==age.revision)throw new Error('Use the current revision');
           const previous=age.applications?.find(a=>a.path===path);
-          if(action!=='start'&&!previous)throw new Error('Choose a running application');
+          if((action==='use'||action==='stop')&&!previous)throw new Error('Choose a running application');
           if(action==='stop'){
             recordWorldRelease(world,actor,'WORLD_APP_STOPPED',{component:'application',path,
               revision:age.revision,previousRevision:previous.revision});
@@ -359,14 +399,16 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
             executions:0,state:previous?.state??{},
           };
           if(!app.hash)throw new Error('Choose a committed module');
-          feedback(project,await invoke(world,actor,app,previous,{start:action==='start',input:decision.input}));
+          feedback(project,await invoke(world,actor,app,previous,{start:action!=='use',preview:action==='trial',input:decision.input}));
           break;
         }
+        case 'probe':
         case 'create':
         case 'run':
         case 'publish': {
           path=decision.path;
-          if(path==null&&action==='create'){
+          const application=action==='create'||action==='probe';
+          if(path==null&&application){
             let number=age.revision;
             do{path='/workspace/app-'+(++number)+'.js';}
             while(age.files[path]||age.applications?.some(app=>app.path===path));
@@ -378,10 +420,10 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
           // field. Compile it verbatim instead of nesting two exports.
           const source=typeof decision.source==='string'?decision.source:
             /^\s*export\s+(?:async\s+)?function\s+stepWorld\b/.test(decision.body)?decision.body:
-            (action==='create'?APP_START:BODY_START)+decision.body+BODY_END;
+            (application?APP_START:BODY_START)+decision.body+BODY_END;
           const version=await writeWorldFiles(world,actor,decision.revision,[{path,source}],'editor',sourceFiles);
           project.opened=[{path,start:1,column:0}];
-          if(action==='create')return turn(world,actor,{action:'start',revision:version.revision,path,
+          if(application)return turn(world,actor,{action:action==='probe'?'trial':'start',revision:version.revision,path,
             name:decision.name,intervalMinutes:decision.intervalMinutes,links:decision.links,
             input:decision.input,reads:decision.reads,sourceReads:decision.sourceReads});
           return turn(world,actor,{action:action==='run'?'execute':'install',scope:'world',
