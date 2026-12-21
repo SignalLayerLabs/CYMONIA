@@ -8,7 +8,7 @@ import {prototypeEvidence} from './artifacts.js';
 import {hash32,stableId} from './rng.js';
 import {activeStrategy} from './strategy.js';
 import {terrainAt,nearestDryLandPoint,isWaterTerrainKind,isSleepUnsafeTerrainKind} from './terrain.js';
-import {constructionDemand,nightPressure,rememberedCrowding,structureUseSummary} from './living-world.js';
+import {constructionDemand,nightPressure,structureUseSummary} from './living-world.js';
 import {grievancePressure,strongestGrievance} from './destruction.js';
 import {attendedConcepts,knowledgeForEntity as storedKnowledgeForEntity} from './knowledge-storage.js';
 import {procedureProposal} from './procedures.js';
@@ -52,13 +52,31 @@ function hasUnknownObservableProperty(citizen,target){
   return Object.keys(properties).some(property=>!knows(citizen,stableId('kprop',target.id,property)));
 }
 
+// Capture one local view per search. Every candidate sees the same memories
+// and resource positions until the resident commits a decision.
+function spatialContext(world,citizen,at){
+  const people=Object.values(citizen.spatialMemory?.entities||{}).filter(entry=>
+    entry.kind==='citizen'&&Number(at)-Number(entry.worldMinute||0)<=1440);
+  const deposits=(world.resourceDeposits||[]).filter(d=>d.quantity>0&&knowsEntity(citizen,d.id));
+  return {
+    deposits,
+    resourceNear:point=>deposits.some(d=>dist(d.position,point)<=12),
+    crowdNear(point,radius){
+      let count=0;
+      for(const entry of people)if(entry.position&&dist(entry.position,point)<=radius)count++;
+      return count;
+    },
+  };
+}
+
 export function explorationTarget(world,citizen,at=world.clock.worldMinute){
   const map=citizen.explorationMap||{},cycle=Math.floor(Number(at||0)/90),candidates=[];
+  const spatial=spatialContext(world,citizen,at);
   for(let cy=0;cy<10;cy++)for(let cx=0;cx<10;cx++){
     const target={x:5+cx*10,y:5+cy*10},key=`${cx}:${cy}`;
     const visits=Number(map[key]?.visits||0),distance=dist(citizen.position,target);
-    const crowd=rememberedCrowding(citizen,target,at,10);
-    const knownResource=(world.resourceDeposits||[]).some(deposit=>deposit.quantity>0&&knowsEntity(citizen,deposit.id)&&dist(deposit.position,target)<=12);
+    const crowd=spatial.crowdNear(target,10);
+    const knownResource=spatial.resourceNear(target);
     const deterministic=(hash32(`${world.seed}|${citizen.id}|${cycle}|frontier|${key}`)%10000)/10000;
     const score=
       (1/(1+visits))*2.4+
@@ -131,15 +149,15 @@ function terrainBlocksSleep(world,site){
 
 function buildTerrainConflict(world,site,footprintRadius=2.7,clearance=.55){
   const radius=Math.max(.5,Number(footprintRadius)||2.7)+Math.max(0,Number(clearance)||0);
-  const samples=[{x:site.x,y:site.y}];
+  if(isWaterTerrainKind(terrainAt(world,site.x,site.y).kind))return true;
   for(const fraction of [.25,.5,.75,1]){
     const r=radius*fraction;
     for(let step=0;step<24;step++){
       const angle=step/24*Math.PI*2;
-      samples.push({x:site.x+Math.cos(angle)*r,y:site.y+Math.sin(angle)*r});
+      if(terrainAt(world,site.x+Math.cos(angle)*r,site.y+Math.sin(angle)*r).kind==='river')return true;
     }
   }
-  return samples.some(point=>terrainAt(world,point.x,point.y).kind==='river');
+  return false;
 }
 
 function buildSiteConflict(world,site,footprintRadius=2.7,buffer=1.9){
@@ -164,9 +182,8 @@ export function proposeBuildSite(world,citizen,at=world.clock.worldMinute){
     const [cx,cy]=key.split(':').map(Number);
     if(Number.isFinite(cx)&&Number.isFinite(cy))anchors.push({x:5+cx*10,y:5+cy*10});
   }
-  for(const deposit of world.resourceDeposits||[]){
-    if(deposit.quantity>0&&knowsEntity(citizen,deposit.id))anchors.push({...deposit.position});
-  }
+  const spatial=spatialContext(world,citizen,at);
+  for(const deposit of spatial.deposits)anchors.push({...deposit.position});
 
   const seen=new Set(),unique=[];
   for(const anchor of anchors){
@@ -185,13 +202,13 @@ export function proposeBuildSite(world,citizen,at=world.clock.worldMinute){
         x:Math.max(4,Math.min(96,anchor.x+Math.cos(angle)*radius)),
         y:Math.max(4,Math.min(96,anchor.y+Math.sin(angle)*radius))
       };
-      if(buildSiteConflict(world,site,footprintRadius)||buildTerrainConflict(world,site,footprintRadius)||isWaterTerrainKind(terrainAt(world,site.x,site.y).kind))continue;
+      if(buildSiteConflict(world,site,footprintRadius))continue;
 
-      const crowd=rememberedCrowding(citizen,site,at,11);
+      const crowd=spatial.crowdNear(site,11);
       const buildings=(world.buildings||[]).filter(b=>b.position&&dist(b.position,site)<=14).length;
       const projects=(world.projects||[]).filter(pr=>pr.status==='construction'&&pr.site&&dist(pr.site,site)<=14).length;
       const visited=Number(map[explorationCellKey(site)]?.visits||0)>0?1:0;
-      const knownResource=(world.resourceDeposits||[]).some(deposit=>deposit.quantity>0&&knowsEntity(citizen,deposit.id)&&dist(deposit.position,site)<=12)?1:0;
+      const knownResource=spatial.resourceNear(site)?1:0;
       const travel=Math.min(1,dist(citizen.position,site)/70);
       const score=
         visited*.45+
@@ -205,7 +222,10 @@ export function proposeBuildSite(world,citizen,at=world.clock.worldMinute){
   }
 
   candidates.sort((a,b)=>b.score-a.score||a.site.x-b.site.x||a.site.y-b.site.y);
-  return candidates[0]?.site||null;
+  // Checking the footprint before scoring costs 97 terrain samples per
+  // candidate. The first valid site in the same total order wins either way.
+  for(const {site} of candidates)if(!buildTerrainConflict(world,site,footprintRadius))return site;
+  return null;
 }
 
 export function constructionOpportunity(world,citizen,at=world.clock.worldMinute,
@@ -328,8 +348,10 @@ export function enumerateAffordances(world,citizen,at=world.clock.worldMinute,in
   }
 
 
-  const looseKnown=holderCandidates(world,null).filter(object=>object.quantity>0&&(object.holderId===null||object.holderId===undefined)&&object.position&&dist(citizen.position,object.position)<=14&&knowsEntity(citizen,object.id)).slice(0,6);
-  for(const object of looseKnown){
+  let looseCount=0;
+  for(const object of holderCandidates(world,null)){
+    if(!(object.quantity>0&&object.holderId==null&&object.position&&dist(citizen.position,object.position)<=14&&knowsEntity(citizen,object.id)))continue;
+    if(++looseCount>6)break;
     const distance=dist(citizen.position,object.position);
     candidates.push({family:'pickup',key:`pickup:${object.id}`,targetId:object.id,utility:.10,inventoryFit:.35,novelty:object.provenance?.type==='DESTRUCTION_SALVAGE'?.42:.12,effort:Math.min(.35,distance/40),risk:.03,proposal:proposal('pickup',[],distance>1.5?[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(distance*2)),targetId:object.id,targetPosition:object.position,purpose:'self_directed',concepts:[]},{type:'PICKUP',durationMinutes:5,targetId:object.id,purpose:'self_directed',concepts:[]}]:[{type:'PICKUP',durationMinutes:5,targetId:object.id,purpose:'self_directed',concepts:[]}])});
   }
@@ -483,7 +505,10 @@ export function chooseAffordance(world,citizen,at=world.clock.worldMinute,{inclu
   const inventory=heldObjects(world,citizen);
   const candidates=enumerateAffordances(world,citizen,at,inventory);
   if(!candidates.length)return null;
-  const device=includeProgram?workshopProgram(world,citizen,at,constructionOpportunity,inventory):null;
+  // The program selector and local planner refer to the same current site.
+  const construction=candidates.find(c=>c.family==='build'&&c.key.startsWith('build:new:'));
+  const currentConstruction=()=>construction;
+  const device=includeProgram?workshopProgram(world,citizen,at,currentConstruction,inventory):null;
   if(device){
     const action=device.actions.at(-1),utility=action.type==='REST'?.14:.43;
     candidates.push({family:'program-run',key:`device:${device.programId}`,targetId:action.targetId,
@@ -497,7 +522,7 @@ export function chooseAffordance(world,citizen,at=world.clock.worldMinute,{inclu
         {type:'WORKSHOP',durationMinutes:30,purpose:'construct',payload:invention}
       ])});
   }
-  const routines=includeProgram?availablePrograms(world,citizen,at,hash32(`${citizen.id}|${at}`),constructionOpportunity):[];
+  const routines=includeProgram?availablePrograms(world,citizen,at,hash32(`${citizen.id}|${at}`),currentConstruction):[];
   let considered=0;
   for(const routine of routines){
     const action=routine.actions.find(item=>item.type!=='MOVE'),utilities={CARE:.34,REST:.1,OBSERVE:.08};

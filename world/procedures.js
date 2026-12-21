@@ -1,3 +1,4 @@
+import {holderCandidates} from './decision-objects.js';
 import {appendEvent} from './ledger.js';
 import {hash32} from './rng.js';
 import {validatePhysicalOperations} from './physical-operations.js';
@@ -265,7 +266,7 @@ export function procedureProposal(world,citizen,at=world.clock.worldMinute){
       if(receiver)return {source:'personal-procedure',affordanceFamily:'procedure-teach',concepts:[],actions:[{type:'TEACH',durationMinutes:12,targetId:receiver.id,purpose:'communicate',concepts:[],payload:{procedureId:entry.procedureId}}]};
     }
   }
-  const held=(world.objects||[]).filter(object=>object.holderId===citizen.id&&object.quantity>0).slice(0,64);
+  const held=holderCandidates(world,citizen.id).filter(object=>object.holderId===citizen.id&&object.quantity>0).slice(0,64);
   for(const entry of entries){
     if(entry.lastUsedWorldMinute!==null&&entry.lastUsedWorldMinute!==undefined&&at-entry.lastUsedWorldMinute<120)continue;
     const record=knownProcedure(world,citizen,entry.procedureId);if(!record||!record.observedInputs?.length)continue;

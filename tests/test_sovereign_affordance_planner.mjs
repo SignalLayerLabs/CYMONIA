@@ -247,3 +247,19 @@ test('family cooldown suppresses immediate routine repetition',()=>{
   assert.ok(during<before);
   assert.ok(later>during);
 });
+
+test('site search preserves ranked choices and samples terrain only until a valid footprint wins',async()=>{
+  const {proposeBuildSite}=await import('../world/affordances.js');
+  const w=createSovereignGenesis({realEpochMs:0}),c=w.citizens[0];
+  c.knownEntityIds.push(...w.resourceDeposits.map(d=>d.id));
+  c.explorationMap=Object.fromEntries(Array.from({length:80},(_,i)=>[[i%10,Math.floor(i/10)].join(':'),{visits:i+1}]));
+  w.environment.precipitation=0;
+  let samples=0;
+  Object.defineProperty(w.environment,'soilMoisture',{get(){samples++;return 0;}});
+  const site=proposeBuildSite(w,c,0);
+  assert.ok(Math.hypot(site.x-56.708597149620964,site.y-47.04161475730054)<1e-9);
+  assert.ok(samples>=97&&samples<432*97);
+  assert.deepEqual(explorationTarget(w,c,0),{x:25,y:95});
+  w.buildings.push({position:site});
+  assert.notDeepEqual(proposeBuildSite(w,c,0),site);
+});
