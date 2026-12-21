@@ -49,3 +49,30 @@ test('a mature Observer response leaves the simulation in one gzip buffer and re
   const data=await new Response(next.body.pipeThrough(new DecompressionStream('gzip'))).json();
   assert.equal(data.world.clock.worldMinute,instance.world.clock.worldMinute);
 });
+
+test('the first scene is a small projection of the committed view and cold starts can fall back to the full view',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage);
+  const c=instance.world.citizens[0];
+  const held=Array.from({length:500},(_,i)=>({id:'bag-'+i,kind:'bundle',holderId:c.id,quantity:1,material:'food',position:c.position}));
+  instance.world.objects.push(...held,{...held[0],id:'floor',holderId:null});
+  await instance.persist({forceSeal:true});
+  const read=async(server,path)=>{
+    const response=await server.fetch(new Request('https://internal/world/'+path,{headers:{'accept-encoding':'gzip'}}));
+    assert.equal(response.status,200);
+    return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json();
+  };
+  const full=await read(instance,'state');
+  c.position.x+=1;
+  const first=await read(instance,'scene');
+  assert.equal(first.projection,'scene');
+  assert.deepEqual(first.world.clock,full.world.clock);
+  assert.equal(first.world.ledgerHead,full.world.ledgerHead);
+  assert.deepEqual(first.world.citizens.map(c=>[c.id,c.position,c.currentAction]),full.world.citizens.map(c=>[c.id,c.position,c.currentAction]));
+  assert.equal(first.world.citizens[0].procedures,undefined);
+  assert.ok(first.world.objects.some(o=>o.id==='floor'));
+  assert.ok(first.world.objects.filter(o=>o.holderId===c.id).length<=2);
+  assert.ok(JSON.stringify(first).length<JSON.stringify(full).length/2);
+  const {instance:restored}=await wake(storage);
+  assert.deepEqual(await read(restored,'scene'),full);
+});

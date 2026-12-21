@@ -101,7 +101,13 @@ const liveWorld = {
   ledgerHead: 'test'
 };
 
+let releaseDetails;
+const detailsPending=new Promise(resolve=>{releaseDetails=resolve;});
+await page.route('**/api/v2/scene',route=>route.fulfill({
+  json:{ok:true,projection:'scene',world:liveWorld}
+}),{times:1});
 await page.route('**/api/v2/state', async route => {
+  await detailsPending;
   stateCalls++;
 
   await route.fulfill({
@@ -180,7 +186,10 @@ try {
 
   // A slow GitHub login must not block the first live frame.
   assert.equal(await page.locator('#worldLoader').evaluate(el=>el.classList.contains('ready')),true);
+  await page.waitForFunction(()=>document.querySelector('#truthText').innerText.includes('LOADING DETAILS'));
+  releaseDetails();
   releaseAvatar();
+  await page.waitForFunction(()=>document.querySelector('#truthText').innerText==='LIVE · CANONICAL WORLD');
   assert.ok(
     stateCalls >= 1,
     'canonical state endpoint must be requested'

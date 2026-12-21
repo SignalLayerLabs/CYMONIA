@@ -5,6 +5,7 @@ import {ACTION_TYPES_VISUAL,EVENT_ACTION_VISUAL,actionImageHTML} from './action-
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ICON=Object.fromEntries(ACTION_TYPES_VISUAL.map(type=>[type,'']));
+const scenes=new WeakSet();
 const state={world:null,citizenLabels:new Map(),selected:null,renderer:null,myAvatar:null,keys:new Set(),lastFrame:performance.now(),lastHud:0,connection:null,mode:CONNECTION.CONNECTING};
 async function getJSON(url,opts={}){const r=await fetch(url,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(20000),...opts});if(!r.ok)throw new Error(`${r.status}`);return r.json();}
 function dateLabel(min){const m=Math.max(0,Math.floor(min)),year=Math.floor(m/525600)+1,rem=m%525600,day=Math.floor(rem/1440)+1,hour=Math.floor((rem%1440)/60),minute=rem%60;return `YEAR ${year} · DAY ${day} · ${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;}
@@ -21,7 +22,7 @@ function indexCitizenLabels(citizens){
 function citizenLabel(id){return state.citizenLabels.get(id)||id;}
 function goalLabel(g){if(!g)return 'No long-term goal exposed';if(typeof g==='string')return g;const actions=Array.isArray(g.actionTypes)?g.actionTypes:[],concepts=Array.isArray(g.concepts)?g.concepts:[];return [actions.length?actions.join(' → '):'',concepts.length?`concepts ${concepts.join(', ')}`:''].filter(Boolean).join(' · ')||'Self-directed';}
 function modeLabel(mode){return({[CONNECTION.LIVE]:'LIVE · CANONICAL WORLD',[CONNECTION.DEGRADED]:'DEGRADED · LAST CANONICAL STATE',[CONNECTION.REPLAY]:'OFFLINE · GENESIS REPLAY',[CONNECTION.RECONNECTING]:'RECONNECTING TO CANONICAL WORLD',[CONNECTION.CONNECTING]:'CONNECTING TO CANONICAL WORLD'})[mode]||mode;}
-function setConnectionMode(mode,detail){state.mode=mode;const badge=document.querySelector('.truth-badge');if(badge)badge.dataset.mode=mode;$('truthText').textContent=modeLabel(mode);$('worldStatus').textContent=mode===CONNECTION.LIVE?'CANONICAL WORLD':mode;if(mode===CONNECTION.DEGRADED&&detail?.retryInMs)$('worldStatus').textContent=`RETRY ${Math.ceil(detail.retryInMs/1000)}s`;if(!$('societyHistory').hidden&&$('historyCategory').value==='dialogue')renderHistory();}
+function setConnectionMode(mode,detail){state.mode=mode;const badge=document.querySelector('.truth-badge');if(badge)badge.dataset.mode=mode;$('truthText').textContent=mode===CONNECTION.LIVE&&scenes.has(state.world)?'LIVE · LOADING DETAILS':modeLabel(mode);$('worldStatus').textContent=mode===CONNECTION.LIVE?'CANONICAL WORLD':mode;if(mode===CONNECTION.DEGRADED&&detail?.retryInMs)$('worldStatus').textContent=`RETRY ${Math.ceil(detail.retryInMs/1000)}s`;if(!$('societyHistory').hidden&&$('historyCategory').value==='dialogue')renderHistory();}
 function renderWorldPresentation(frame){
   const canvas=$('worldPresentation');
   if(!canvas)return;
@@ -38,7 +39,7 @@ function renderWorldPresentation(frame){
     canvas.hidden=false;
   }catch{return;}
 }
-function acceptWorld(world,meta={}){if(world===state.world)return;state.citizenLabels=indexCitizenLabels(world.citizens);if(meta.canonical)rememberDialogue(world);state.world=world;state.renderer?.setState(world);renderWorldPresentation(world.presentation?.frame);state.renderer?.setOwnedCitizen?.(state.myAvatar?.citizenId||null);$('worldLoader')?.classList.add('ready');renderAll();}
+function acceptWorld(world,meta={}){if(world===state.world)return;state.citizenLabels=indexCitizenLabels(world.citizens);if(meta.canonical&&!scenes.has(world))rememberDialogue(world);state.world=world;state.renderer?.setState(world);renderWorldPresentation(world.presentation?.frame);state.renderer?.setOwnedCitizen?.(state.myAvatar?.citizenId||null);$('worldLoader')?.classList.add('ready');renderAll();}
 function renderTop(){
   const w=state.world;if(!w)return;
   const living=w.citizens.filter(c=>c.alive).length,embodied=w.citizens.length,human=w.citizens.filter(c=>c.kind==='HUMAN_LINKED').length,climate=climateState(w),visibility=state.renderer?.populationVisibility?.()||{visible:living,total:living};
@@ -79,7 +80,12 @@ function renderActivity(){
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 function objectLabel(id){const o=state.world?.objects?.find(x=>x.id===id);return o?`${o.kind} × ${Number(o.quantity||1).toFixed(Number(o.quantity)%1?1:0)}`:citizenLabel(id);}
 function relationRows(c){return Object.entries(c.relationships||{}).sort(([,a],[,b])=>Math.max(Math.abs(b.trust||0),Math.abs(b.affection||0),Math.abs(b.fear||0))-Math.max(Math.abs(a.trust||0),Math.abs(a.affection||0),Math.abs(a.fear||0))).slice(0,10);}
-function renderInspector(){const w=state.world;if(!w)return;const c=w.citizens.find(x=>x.id===state.selected),b=w.buildings?.find(x=>x.id===state.selected),p=w.projects?.find(x=>x.id===state.selected),d=w.resourceDeposits?.find(x=>x.id===state.selected);if(!c&&!b&&!p&&!d){$('inspector').hidden=true;return}$('inspector').hidden=false;if(b){
+function renderInspector(){const w=state.world;if(!w)return;const c=w.citizens.find(x=>x.id===state.selected),b=w.buildings?.find(x=>x.id===state.selected),p=w.projects?.find(x=>x.id===state.selected),d=w.resourceDeposits?.find(x=>x.id===state.selected);if(!c&&!b&&!p&&!d){$('inspector').hidden=true;return}$('inspector').hidden=false;
+  if(c&&scenes.has(w)){
+    $('inspectorBody').innerHTML=`<h2>${esc(citizenLabel(c.id))}</h2><p role="status">Loading citizen details…</p>`;
+    return;
+  }
+  if(b){
     const provenance=b.provenance||{};
     const project=w.projects?.find(x=>x.id===(provenance.projectId||b.projectId));
 
@@ -332,6 +338,7 @@ function dialogueRows(world){
 
 function renderDialogue(query){
   const timeline=$('historyTimeline');
+  if(scenes.has(state.world)){timeline.innerHTML='<p role="status">Loading conversations…</p>';return;}
   let entries=dialogueSnapshot?.rows||[];
   if(entries.length&&!dialogueSnapshot.numbered){
     const cachedLabel=(id,oldName)=>state.citizenLabels.get(id)||(id?.startsWith('human:')?(oldName||id):'Citizen');
@@ -419,7 +426,7 @@ function renderMyAvatar(){
   renderGitHubCitizens();
   if(!linked)return;
   const c=currentOwnedCitizen(),actor=state.myAvatar.actor||{};
-  if(!c){$('avatarIdentityName').textContent=actor.displayName||actor.githubLogin||'Linked Citizen';$('avatarIdentityStatus').textContent='Synchronizing canonical Citizen…';return;}
+  if(!c||scenes.has(state.world)){$('avatarIdentityName').textContent=actor.displayName||actor.githubLogin||'Linked Citizen';$('avatarIdentityStatus').textContent='Synchronizing canonical Citizen…';return;}
   const img=$('avatarIdentityImage');
   if(actor.avatarUrl){img.src=actor.avatarUrl;img.hidden=false;}else img.hidden=true;
   $('avatarIdentityName').textContent=citizenLabel(c.id)||actor.displayName||actor.githubLogin||'My Citizen';
@@ -513,6 +520,8 @@ function renderProgrammableAge(){
     (age.firstExecution?.revision===requested?age.firstExecution:null);
   const featured=focus?[focus,...executions.filter(r=>r.revision!==requested)]:executions;
   const observed=release=>{
+    // A compact map omits inventory entries. Indexed paths refer to the full view.
+    if(scenes.has(state.world))return '';
     const rows=[];
     for(const path of (release.changes||[]).slice(0,12)){
       let value=state.world;
@@ -627,9 +636,22 @@ async function boot(){
   // immediately and the ownership marker is applied as soon as both arrive.
   const avatar=refreshMyAvatar({quiet:true});
   const validators=new WeakMap();
+  let first=true;
 
   state.connection=new ObserverConnection({
     fetchState:async({signal})=>{
+      if(first){
+        first=false;
+        try{
+          const response=await fetch('/api/v2/scene',{signal,priority:'high'});
+          if(response.ok){
+            const {projection,world}=await response.json();
+            if(projection==='scene')scenes.add(world);
+            else if(response.headers.has('etag'))validators.set(world,response.headers.get('etag'));
+            return world;
+          }
+        }catch(error){if(signal.aborted)throw error;}
+      }
       const previous=state.connection.lastCanonical;
       const tag=previous&&validators.get(previous);
       const response=await fetch('/api/v2/state',{signal,priority:'high',
@@ -660,6 +682,12 @@ async function boot(){
   });
 
   await state.connection.start();
+  // Upgrade immediately, preserving selection, camera and the monotonic
+  // clock guard. A failed upgrade leaves the confirmed map available.
+  if(scenes.has(state.connection.lastCanonical)){
+    await state.connection.refreshNow();
+    if(!scenes.has(state.world)&&state.mode===CONNECTION.LIVE)setConnectionMode(state.mode);
+  }
   const linked=await avatar;
   if(linked?.citizenId&&state.connection.lastCanonical&&!currentOwnedCitizen())
     await state.connection.refreshNow();
