@@ -366,6 +366,7 @@ try {
   const sourceHash='a'.repeat(64),source='export const markup = "<script>fixture</script>";';
   liveWorld.clock.worldMinute++;
   liveWorld.programmableAge={
+    singularity:{enabled:true,pending:[{actorId:recoveredId,from:'/workspace/old.js',path:'/workspace/new.js',revision:2,nextMinute:100}]},
     applications:[{name:'<script>App</script>',hash:sourceHash,path:'/workspace/peer.js',revision:2,
       actorId:recoveredId,lastCaller:recoveredId,executions:7,lastExecutionWorldMinute:24,outputPreview:'<img src=x>'}],
     discovered:{actorId:recoveredId,worldMinute:20},revision:1,projects:[{actorId:recoveredId,goal:'Change the seasonal cycle'}],
@@ -389,6 +390,8 @@ try {
   assert.deepEqual(pixel,[255,0,0,255]);
   await page.locator('#programmableOpen').click();
   assert.match(await page.locator('#programmableSummary').innerText(),/4 executions/);
+  assert.match(await page.locator('#programmableSummary').innerText(),/Singularity/);
+  assert.match(await page.locator('#programmableSummary').innerText(),/old.js → .*new.js/);
   assert.match(await page.locator('#programmableSummary').innerText(),/Previewed a program without applying changes/);
   assert.match(await page.locator('.age-delta').first().innerText(),/0.2 → 0.6/);
   assert.match(await page.locator('.age-app').innerText(),/7 executions/);

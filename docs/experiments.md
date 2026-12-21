@@ -41,3 +41,19 @@ Changing the sample times also changes where the example asks the engine to fini
 Record the output of `git rev-parse HEAD` and `node --version`, plus the seed, sample times and any local changes. Include the relevant JSON lines with your [observation](https://github.com/SignalLayerLabs/CYMONIA/issues/new?template=observation.yml). The [citation file](../CITATION.cff) identifies the project.
 
 For a finding from the live world, record the world minute and public event or revision ID. The hosted simulation has its own history, deployment changes and model calls. The [clock field note](https://cymonia.pages.dev/field-notes/) demonstrates how to preserve a small public record without copying the entire world.
+
+## A tool that learns from its own trials
+
+Run `node examples/recursive-learning.mjs` to test recursive development
+in a local world. The experiment supplies the initial JavaScript learning
+rule and asks it to estimate journey duration from route distance. The
+world's travel model provides 36 training routes. Each trial returns a
+measured error and a correction to the guest. The tool rewrites its own
+coefficient, emits a new predictor and schedules the next trial. It decides
+when to start the application. A second resident calls it on 12 held-out
+routes. The script compares root mean squared error in world minutes
+against the initial one-minute-per-unit estimate.
+
+The experiment runs entirely in QuickJS and Node.js. It never contacts
+the live world. The seed program is supplied by the experiment. No claim
+about spontaneous discovery or general intelligence follows from this test.

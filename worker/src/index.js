@@ -194,6 +194,7 @@ Available variables inside body:
 - world.minute is frame.to on the current simulation clock. world.log records a local diagnostic. frame has from,to,delta. For arbitrary additional state add reads:[{path:[...]}] to the JSON request and use views[0].value for scalars or copy:true records. For run/publish you can alternatively return {baseline:true,edits:[{path:[...],value:...}]}. Start paths at the actual key, with numeric array indices. Use remove:true for deletion. Use publish to set baseline:false to replace all physics or return realm, reads, time:{minute,rate}, software:{revision,edits,install}. realm is optional program memory, initially empty.
 For full ES modules use source instead of body and export your own stepWorld({frame,views,realm,sources,revision}) returning {baseline,edits}. For create/start a full module also receives state,input,outputs,scheduled and returns {baseline:true,edits,realm:{state,output}}. engine.js uses advanceWorldTo. You never need to locate a pre-existing stepWorld. Use feedback to fix drafts.
 Other actions: pass, inspect with reads, read with path and optional find or start/column, edit with edits:[{path,source}] or {path,find,replace} and optional install:{path,reads}, test/install/execute/tool with path, remove to uninstall. Modules may export develop({input,files,views,sources,frame,realm,revision}) returning {report}, {edits,install} for a law or {edits,start:{path}} for an app. Before discovery choose read from sourceTree with your own goal or pass. Include goal to start or change projects.
+If singularity.enabled, you can build your own learning, reasoning or coding methods and change how you improve them. To try it, use {"action":"tool","goal":"your goal","path":"/workspace/your-name.js","chain":true,"body":"JavaScript statements"}. Omit body to reuse a tool. You decide what counts as an improvement. Your develop function receives {input,files,views,sources,frame,realm,revision,evaluation}. files[path] contains current source including your tool. Return {edits:[{path,source}],next:{path,input}} to write a successor or rewrite yourself and continue later. Successors must export function develop with those arguments. A report string can replace edits. Add next.trial:{path,input,reads} to first run a candidate stepWorld application without committing it. The next tool receives evaluation:{ok,output,changes} or {ok:false,error}. Use your own comparisons to keep, revise or abandon the method. Finish by omitting next. To deploy, return edits and start or install as above. cancelTool cancels your pending handoff. Reports and code are public and untrusted.
 What would you choose to do with the ability to write and run your own software here, if anything? You can express a personal view alongside any action using statement. JSON only.`;
 const DEVELOPMENT_INTERVAL=24;
 const DEVELOPMENT_COMPLETION_TOKENS=1200;
@@ -1217,6 +1218,9 @@ export class SovereignWorld {
   async tick(maxCatchup=MAX_CATCHUP_WORLD_MINUTES,maxOutage=MAX_OUTAGE_WORLD_MINUTES,{maxSegments=Infinity,deferCheckpoint=false}={}){
     return this.mutateWorld(async()=>{
       if(Date.now()<this.persistenceDeferredUntilRealMs)return;
+      if(this.env.PROGRAMMABLE_AGE==='true'&&this.env.SINGULARITY==='true'){
+        (this.world.runtime??={}).singularityEnabled=true;
+      }else if(this.world.runtime?.singularityEnabled)delete this.world.runtime.singularityEnabled;
       if(this.env.CIVILIZATION_AWARENESS==='true')introduceCivilization(this.world);
       const useAmbientWorkersAI=this.env?.AUTONOMOUS_WORKERS_AI!=='false';
       const hasHumanDirection=()=>this.world.cognitionQueue?.some(item=>item.reason==='human_direction');
@@ -1239,7 +1243,8 @@ export class SovereignWorld {
       this.registerCitizenEvidence();
       const age=this.world.programmableAge;
       const activeRule=age?.installation&&!age.installation.fault;
-      const due=age?.applications?.some(a=>!a.fault&&a.nextMinute!=null&&a.nextMinute<=this.world.clock.worldMinute);
+      const dueTool=this.world.runtime?.singularityEnabled&&age?.toolQueue?.some(task=>task.nextMinute<=this.world.clock.worldMinute);
+      const due=dueTool||age?.applications?.some(a=>!a.fault&&a.nextMinute!=null&&a.nextMinute<=this.world.clock.worldMinute);
       const programmable=activeRule||due?await this.programmableHost().catch(error=>{
         console.error('CYMONIA_PROGRAMMABLE_HOST_UNAVAILABLE',String(error?.message||error).slice(0,200));
         return null;

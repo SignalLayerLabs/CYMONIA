@@ -4,10 +4,13 @@ import {hash32} from '../../world/rng.js';
 import {renewNaturalResources} from '../../world/environment.js';
 import {applyWorldEdits,normalizeSourceReads,normalizeWorldReads,normalizeWorldResult,readWorldPages,worldCollectionLengths} from '../../world/world-kernel.js';
 import {
-  filesAtRevision,discoverProgramming,recordDevelopment,recordWorldRelease,updateDevelopmentGoal,validateRealmResult,worldFile,writeWorldFiles,
+  filesAtRevision,discoverProgramming,singularityStatus,recordDevelopment,recordWorldRelease,updateDevelopmentGoal,validateRealmResult,worldFile,writeWorldFiles,
 } from '../../world/programmable-age.js';
 
 const FEEDBACK_LIMIT=600;
+const TOOL_INTERVAL=24;
+const TRIAL_BYTES=4096;
+const encodedBytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
 
 function frameInput(world,from,to){
   return {
@@ -201,6 +204,10 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
       actions:plan.actions?.slice(-5).map(action=>action.type)}));
     return {
       life:lifeContext(world,actor),
+      singularity:world.runtime?.singularityEnabled?{enabled:true,
+        pending:singularityStatus(world).pending.find(item=>item.actorId===actor.id),
+        tools:age?.journal.filter(e=>e.type==='SOFTWARE_TOOL_EXECUTED').slice(-5)
+          .map(({path,revision,actorId,report})=>({path,revision,actorId,report}))}:undefined,
       actor:{id:actor.id,index,
         developmentNotes:typeof actor.cognition?.developmentNotes==='string'?actor.cognition.developmentNotes.slice(0,1200):undefined,
         body:{hydration:actor.body.hydration,calories:actor.body.calories,health:actor.body.health},
@@ -267,8 +274,7 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     const {path,hash,name}=app;
     if(preview){
       recordDevelopment(world,actor,'SOFTWARE_TEST_PASSED',{path,revision,component:'application',preview:true});
-      return 'Preview '+path+' · '+JSON.stringify(next.output).slice(0,320)+' · would change '+
-        (next.changes.join(', ')||'no fields');
+      return {ok:true,output:next.output,changes:next.changes};
     }
     const observe=trackEffects(world,result.edits);
     let release;
@@ -286,12 +292,78 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     return 'Ran '+path+' · '+JSON.stringify(next.output).slice(0,360)+' '+diagnostic;
   }
 
+  // Hand off work across clock pulses, never by recursive host calls.
+  // Source stays in the versioned workspace. A pending job stores only a
+  // reference, read requests and a bounded input chosen by its author.
+  function scheduleTool(world,actor,from,next){
+    const age=world.programmableAge,path=guestPath(next.path);
+    if(!age.files[path])throw new Error('Choose a committed successor tool');
+    const task={actorId:actor.id,from,path,revision:age.revision,hash:age.files[path],
+      nextMinute:world.clock.worldMinute+TOOL_INTERVAL,input:next.input??null,
+      reads:normalizeWorldReads(next.reads),sourceReads:normalizeSourceReads(next.sourceReads)};
+    if(next.trial){
+      const target=guestPath(next.trial.path);
+      if(!age.files[target])throw new Error('Choose a committed trial candidate');
+      task.trial={path:target,hash:age.files[target],input:next.trial.input??null,
+        reads:normalizeWorldReads(next.trial.reads),sourceReads:normalizeSourceReads(next.trial.sourceReads)};
+    }
+    const queue=(age.toolQueue??[]).filter(job=>job.actorId!==actor.id);
+    queue.push(task);
+    // Reserve room for evaluation before scheduling. Trials replace their
+    // request with the result, including after a checkpoint wake.
+    const reserved=queue.reduce((n,job)=>n+(job.trial?TRIAL_BYTES+32:0),0);
+    if(encodedBytes(task)+(task.trial?TRIAL_BYTES+32:0)>16384||encodedBytes(queue)+reserved>256*1024)
+      throw new Error('Reduce pending tool data to fit checkpoint storage');
+    age.toolQueue=queue;
+    recordDevelopment(world,actor,'SOFTWARE_TOOL_SCHEDULED',{path,from,revision:task.revision,nextMinute:task.nextMinute});
+  }
+
+  async function continueTool(world,index){
+    const age=world.programmableAge,[task]=age.toolQueue.splice(index,1);
+    const actor=world.citizens.find(c=>c.id===task.actorId&&c.alive);
+    if(!actor||age.files[task.path]!==task.hash||(task.trial&&age.files[task.trial.path]!==task.trial.hash)){
+      const message=actor?'Tool source changed. Review it before continuing.':'The author is unavailable';
+      if(age.projects[task.actorId])feedback(age.projects[task.actorId],message);
+      recordDevelopment(world,{id:task.actorId},'SOFTWARE_FAILED',{action:'tool',path:task.path,message});
+      return;
+    }
+    if(task.trial){
+      // Evaluate a proposed application on one pulse. Deliver its actual
+      // output or error to the successor on a later pulse. Never commit it.
+      const candidate=task.trial;
+      const app={...candidate,actorId:actor.id,revision:task.revision,state:{},executions:0,links:[],intervalMinutes:0};
+      const previous=age.applications?.find(a=>a.path===candidate.path);
+      try{
+        const result=await invoke(world,actor,app,previous,{start:true,preview:true,input:candidate.input});
+        if(encodedBytes(result)>TRIAL_BYTES)throw new Error('Return a smaller trial result');
+        task.evaluation=result;
+      }catch(error){
+        if(!error.transient){
+          task.evaluation={ok:false,error:String(error.message).slice(0,FEEDBACK_LIMIT)};
+          recordDevelopment(world,actor,'SOFTWARE_FAILED',{action:'trial',path:candidate.path,message:task.evaluation.error});
+        }
+      }
+      if(task.evaluation)delete task.trial;
+      task.nextMinute=world.clock.worldMinute+TOOL_INTERVAL;
+      age.toolQueue.push(task);
+      return;
+    }
+    await turn(world,actor,{action:'tool',revision:age.revision,path:task.path,input:task.input,
+      chain:true,reads:task.reads,sourceReads:task.sourceReads},task);
+  }
+
   async function pulseApplication(world){
     const age=world.programmableAge,at=world.clock.worldMinute;
     // Rotate successful calls to the tail. Coalesce missed intervals after
     // downtime so application load cannot multiply the clock catch-up loop.
     const app=age?.applications?.find(a=>!a.fault&&a.nextMinute!=null&&a.nextMinute<=at);
+    const index=world.runtime?.singularityEnabled?age?.toolQueue?.findIndex(job=>job.nextMinute<=at)??-1:-1;
+    if(index>=0&&(!app||!age.yieldToApplication)){
+      age.yieldToApplication=true;
+      return continueTool(world,index);
+    }
     if(!app)return;
+    if(age.yieldToApplication)delete age.yieldToApplication;
     const actor={id:app.actorId};
     try{await invoke(world,actor,app,app,{scheduled:true});}
     catch(error){
@@ -303,16 +375,16 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     }
   }
 
-  async function turn(world,actor,decision){
+  async function turn(world,actor,decision,continuation=null){
     if(!decision)return false;
     // Keep correction hints outside the public journal until a source read
     // actually succeeds. Retain at most one bounded hint per living author.
-    if(world.runtime?.developmentAttempts){
+    if(!continuation&&world.runtime?.developmentAttempts){
       const living=new Set(world.citizens.filter(c=>c.alive).map(c=>c.id));
       world.runtime.developmentAttempts=world.runtime.developmentAttempts.filter(
         item=>item.actorId!==actor.id&&living.has(item.actorId));
     }
-    const expressed=expressPerspective(world,actor,decision);
+    const expressed=continuation?false:expressPerspective(world,actor,decision);
     if(decision.action==='pass'||decision.action==='reflect')return expressed;
     const retry=feedback=>{
       world.runtime??={};
@@ -332,6 +404,13 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
       discover(world,actor);
     }
     const age=world.programmableAge;
+    if(decision.action==='cancelTool'){
+      const index=age.toolQueue?.findIndex(item=>item.actorId===actor.id)??-1;
+      if(index<0)return expressed;
+      const [job]=age.toolQueue.splice(index,1);
+      recordDevelopment(world,actor,'SOFTWARE_TOOL_CANCELLED',{path:job.path,revision:job.revision});
+      return true;
+    }
     // Calling public software does not require opening a development project.
     const project=updateDevelopmentGoal(world,actor,decision.goal)??(['use','stop'].includes(decision.action)?{}:null);
     if(!project)return retry('Include your own goal to begin a project, or pass.');
@@ -399,7 +478,9 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
             executions:0,state:previous?.state??{},
           };
           if(!app.hash)throw new Error('Choose a committed module');
-          feedback(project,await invoke(world,actor,app,previous,{start:action!=='use',preview:action==='trial',input:decision.input}));
+          const outcome=await invoke(world,actor,app,previous,{start:action!=='use',preview:action==='trial',input:decision.input});
+          feedback(project,action==='trial'?'Preview '+path+' · '+JSON.stringify(outcome.output).slice(0,320)+
+            ' · would change '+(outcome.changes.join(', ')||'no fields'):outcome);
           break;
         }
         case 'probe':
@@ -483,21 +564,35 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
         }
         case 'tool': {
           path=guestPath(decision.path);
+          const chain=decision.chain===true&&world.runtime?.singularityEnabled===true;
+          if(decision.chain===true&&!chain)throw new Error('Singularity is inactive');
+          if(chain&&typeof decision.body==='string'){
+            const source='export function develop({input,files,views,sources,frame,realm,revision,evaluation}){\n'+decision.body+'\n}';
+            const version=await writeWorldFiles(world,actor,decision.revision,[{path,source}],'editor',sourceFiles);
+            project.opened=[{path,start:1,column:0}];
+            decision={...decision,revision:version.revision};
+          }
           if(decision.revision!==age.revision||!age.files[path])throw new Error('Choose a tool at the current revision');
           const now=world.clock.worldMinute;
           const frame=worldInput(world,now,now,normalizeWorldReads(decision.reads),
             sourceFiles,normalizeSourceReads(decision.sourceReads));
-          const result=await run(world,path,'develop',{...frame,input:decision.input??null,files:Object.fromEntries(
-            Object.entries(age.files).map(([name,hash])=>[name,hash===null?null:age.sources[hash]])),
-          },age.files);
+          const imports=continuation?filesAtRevision(age,continuation.revision):age.files;
+          const files=Object.fromEntries(Object.entries(age.files).map(([name,hash])=>
+            [name,hash===null?null:age.sources[hash]]));
+          const result=await run(world,path,'develop',{
+            ...frame,evaluation:continuation?.evaluation??null,input:decision.input??null,files,
+          },imports);
           if(decision.revision!==age.revision)throw new Error('Workspace changed during tool execution');
           const report=typeof result?.report==='string'?result.report.trim():'';
           const writes=Array.isArray(result?.edits)&&result.edits.length>0;
           if(!writes&&(!report||result?.install||result?.start||result?.edits!==undefined))
             throw new Error('Return a report string or non-empty file edits');
+          if(chain&&result.next&&(result.install||result.start))throw new Error('Choose a successor or deploy this turn');
           if(writes)await writeWorldFiles(world,actor,decision.revision,result.edits,path,sourceFiles);
           feedback(project,report||`Tool wrote workspace revision ${age.revision}`);
-          recordDevelopment(world,actor,'SOFTWARE_TOOL_EXECUTED',{path,revision:age.revision});
+          recordDevelopment(world,actor,'SOFTWARE_TOOL_EXECUTED',{path,revision:age.revision,
+            ...(chain?{sourceRevision:continuation?.revision??decision.revision,report:report.slice(0,200)}:{})});
+          if(chain&&result.next)scheduleTool(world,actor,path,result.next);
           if(result.start&&writes){
             const {path,name,input,links,reads,sourceReads,intervalMinutes}=result.start;
             return turn(world,actor,{action:'start',revision:age.revision,path,name,input,links,reads,sourceReads,intervalMinutes});
@@ -519,6 +614,10 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
       }
     }catch(error){
       if(error.transient){
+        if(continuation){
+          continuation.nextMinute=world.clock.worldMinute+TOOL_INTERVAL;
+          age.toolQueue.push(continuation);
+        }
         console.error('CYMONIA_PROGRAMMABLE_EXECUTOR_UNAVAILABLE',error.message);
         return true;
       }

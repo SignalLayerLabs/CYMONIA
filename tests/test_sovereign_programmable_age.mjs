@@ -978,3 +978,156 @@ test('a probe executes the actual module, previews edits, and can become a runni
   assert.equal(age.applications[0].revision,1);
   assert.ok(a.body);
 });
+
+test('Singularity lets one resident tool write its successor and continue through a real scheduler wake',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const env={SINGULARITY:'true',PROGRAMMABLE_AGE:'true',AUTONOMOUS_WORKERS_AI:'false'};
+  const {instance}=await wake(storage,env);
+  instance.programmableHost=async()=>host;
+  await instance.tick();
+  const w=instance.world,[a]=w.citizens,age=host.discover(w,a);
+  const first='/workspace/first.js',second='/workspace/second.js',third='/workspace/third.js';
+  const app="export function stepWorld(){return {baseline:true,edits:[{path:['counterpoint'],value:[3,5,8]}],realm:{state:{},output:8}}}";
+  const successor=`export function develop({input}){
+    if(input.answer!==8)throw Error('Missing input');
+    return {edits:[{path:'${third}',source:${JSON.stringify(app)}}],start:{path:'${third}'}};
+  }`;
+  assert.equal(host.context(w,a).singularity?.enabled,true);
+  await host.turn(w,a,{action:'tool',path:first,revision:0,chain:true,goal:'Explore sequences',
+    body:`return {edits:[{path:'${second}',source:${JSON.stringify(successor)}}],
+      next:{path:'${second}',input:{answer:3+5}}};`});
+  assert.equal(age.revision,2,age.projects[a.id].feedback);
+  assert.equal(w.counterpoint,undefined);
+  const summary=publicWorld(w).programmableAge.singularity;
+  assert.equal(summary.pending[0].path,second);
+  assert.equal(summary.pending[0].input,undefined);
+  await instance.persist({forceSeal:true});
+  const next=(await wake(storage,env)).instance;
+  next.programmableHost=async()=>host;
+  const restored=next.world;
+  restored.clock.worldMinute+=30;
+  await next.tick();
+  assert.deepEqual(restored.counterpoint,[3,5,8]);
+  assert.equal(restored.programmableAge.applications[0].output,8);
+  assert.equal(restored.programmableAge.versions.at(-1).authoring,second);
+  assert.equal(restored.programmableAge.versions[1].authoring,first);
+  assert.equal(publicWorld(restored).programmableAge.singularity.pending.length,0);
+  assert.ok(verifyLedger(restored));
+});
+
+test('tool continuations yield to the world clock, reject changed source and allow voluntary cancellation',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),[a,b]=w.citizens,age=host.discover(w,a);
+  w.runtime={singularityEnabled:true};
+  const path='/workspace/refine.js';
+  const loop=`export function develop({input}){return {report:String(input),next:{path:'${path}',input:input+1}}}`;
+  await host.turn(w,a,{...edit(0,path,loop),goal:'Iterate'});
+  const request={action:'tool',chain:true,path,revision:1,input:1};
+  await host.turn(w,a,request);
+  assert.equal(age.toolQueue?.length,1);
+  await host.pulseApplication(w);
+  assert.equal(age.projects[a.id].feedback,'1');
+  w.clock.worldMinute+=100;
+  await host.pulseApplication(w);
+  await host.pulseApplication(w);
+  assert.equal(age.projects[a.id].feedback,'2');
+  await host.turn(w,b,{action:'cancelTool'});
+  assert.equal(age.toolQueue.length,1);
+  await host.turn(w,a,{action:'cancelTool'});
+  assert.equal(age.toolQueue.length,0);
+  await host.turn(w,a,request);
+  await host.turn(w,b,{...edit(1,path,loop.replace('String(input)',"'different'")),goal:'Revise'});
+  w.clock.worldMinute+=100;
+  await host.pulseApplication(w);
+  assert.equal(age.toolQueue.length,0);
+  assert.match(age.projects[a.id].feedback,/changed/);
+  assert.equal(age.journal.at(-1).type,'SOFTWARE_FAILED');
+});
+
+test('a guest optimizer tests its own generated code, rewrites its generator from measured output and chooses when to deploy',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),a=w.citizens[0],age=host.discover(w,a);
+  w.runtime={singularityEnabled:true};
+  const tool='/workspace/optimizer.js',candidate='/workspace/candidate.js';
+  // This fixture defines both the task and the acceptance criterion. The
+  // scheduler only transports actual results between guest executions.
+  const body=`
+    const me='${tool}',path='${candidate}';
+    const strategy='scan';
+    if(evaluation?.ok && evaluation.output.correct && evaluation.output.comparisons<=4){
+      return {report:'Accepted '+evaluation.output.comparisons,edits:[{path:'/workspace/winner.js',source:files[path]}],
+        start:{path:'/workspace/winner.js',input}};
+    }
+    const edits=[];
+    if(evaluation){
+      if(!evaluation.ok)throw Error(evaluation.error);
+      edits.push({path:me,find:"strategy="+"'scan'",replace:"strategy='split'"});
+    }
+    const search=strategy==='scan'&&!evaluation?
+      "for(const v of items){ comparisons++; if(v===key){ found=true; break; }}":
+      "let lo=0,hi=items.length; while(lo<hi){ const mid=(lo+hi)>>1; comparisons++; if(items[mid]===key){found=true;break;} if(items[mid]<key)lo=mid+1; else hi=mid; }";
+    edits.push({path,source:"export function stepWorld({input}){const {items,key}=input; let comparisons=0,found=false; "+
+      search+" return {baseline:true,edits:[{path:['searchCost'],value:comparisons}],realm:{state:{},output:{correct:found===items.includes(key),comparisons}}};}"});
+    return {report:evaluation?'Observed '+evaluation.output.comparisons:'First trial',edits,
+      next:{path:me,input,trial:{path,input}}};
+  `;
+  await host.turn(w,a,{action:'tool',revision:0,chain:true,path:tool,goal:'Search efficiently',body,
+    input:{items:Array.from({length:15},(_,i)=>i),key:14}});
+  const pulse=async()=>{w.clock.worldMinute+=30;await host.pulseApplication(w);};
+  await pulse();
+  assert.equal(age.toolQueue[0]?.evaluation?.output?.comparisons,15,age.projects[a.id].feedback);
+  assert.equal(w.searchCost,undefined);
+  await pulse();
+  assert.match(age.sources[age.files[tool]],/const strategy='split'/);
+  assert.equal(age.versions.at(-1).authoring,tool);
+  await pulse();
+  assert.equal(age.toolQueue[0].evaluation.output.comparisons,4);
+  assert.equal(w.searchCost,undefined);
+  await pulse();
+  assert.equal(age.toolQueue.length,0);
+  assert.equal(w.searchCost,4);
+  assert.equal(age.applications[0].output.correct,true);
+  assert.equal(age.journal.filter(e=>e.preview).length,2);
+});
+
+test('an author can learn from a failed trial without starving scheduled apps or using a model call',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),[a,b]=w.citizens,age=host.discover(w,a);
+  w.runtime={singularityEnabled:true};
+  await host.turn(w,b,{action:'create',goal:'Count',revision:0,body:'state.n=(state.n||0)+1;return state.n;',intervalMinutes:1});
+  const path='/workspace/adjust.js';
+  const body=`
+    if(evaluation)return {report:evaluation.error};
+    return {edits:[{path:'/workspace/broken.js',source:"export function stepWorld(){ throw Error('Try a different idea'); }"}],
+      next:{path:'${path}',trial:{path:'/workspace/broken.js'}}};
+  `;
+  await host.turn(w,a,{action:'tool',revision:1,chain:true,path,body,goal:'Experiment'});
+  for(let i=0;i<3;i++){w.clock.worldMinute+=30;await host.pulseApplication(w);}
+  assert.match(age.projects[a.id].feedback,/Try a different idea/);
+  assert.equal(age.applications[0].output,2);
+  assert.equal(age.toolQueue.length,0);
+  assert.equal(age.releases.length,1);
+  assert.equal(w.runtime.neuronBudget,undefined);
+});
+
+test('Singularity requires opt-in and a live author, preserves private read boundaries and bounds pending inputs',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),a=w.citizens[0],age=host.discover(w,a);
+  const path='/workspace/x.js';
+  const run=(input,chain=true)=>host.turn(w,a,{action:'tool',chain,path,goal:'Assess',input,revision:age.revision});
+  await host.turn(w,a,{...edit(0,path,`export function develop({input}){
+    return {report:'pending',next:{path:'${path}',...input}};
+  }`),goal:'Assess'});
+  await run({});
+  assert.match(age.projects[a.id].feedback,/inactive/);
+  w.runtime={singularityEnabled:true};
+  await run({},false);
+  assert.equal(age.toolQueue,undefined);
+  await run({reads:[{path:['runtime']}]});
+  assert.match(age.projects[a.id].feedback,/host/);
+  await run({input:'x'.repeat(17000)});
+  assert.match(age.projects[a.id].feedback,/storage/);
+  await run({});
+  assert.equal(age.toolQueue.length,1);
+  a.alive=false;
+  w.clock.worldMinute+=30;
+  await host.pulseApplication(w);
+  assert.equal(age.toolQueue.length,0);
+  assert.match(age.projects[a.id].feedback,/unavailable/);
+});
