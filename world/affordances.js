@@ -1,3 +1,4 @@
+import {rememberedPreference} from './civilization.js';
 import {holderCandidates} from './decision-objects.js';
 import {knows,knowsEntity} from './epistemics.js';
 import {ensureCognitionState,outcomeModifier} from './cognition-state.js';
@@ -453,6 +454,7 @@ function scoreCandidate(citizen,candidate,at,{state,persistent,desired,activatio
   const relationValue=Math.max(clamp01(candidate.relationship),clamp01((Number(rel.trust)||0)+(Number(rel.familiarity)||0))/2);
   neuralActivations(citizen,candidate,strategy,relationValue,activation);
   return Number(candidate.utility||0)
+    +rememberedPreference(citizen,actions,candidate.targetId,at)
     +neuralPreference(citizen.cognition.brain,activation)
     +AFFORDANCE_WEIGHTS.strategy*strategy
     +AFFORDANCE_WEIGHTS.curiosity*clamp01(psychology.curiosity)*clamp01(candidate.knowledgeGap||candidate.novelty)
