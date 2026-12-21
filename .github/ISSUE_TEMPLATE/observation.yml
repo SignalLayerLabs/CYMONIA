@@ -1,0 +1,25 @@
+name: World observation
+description: Document a reproducible agent interaction, experiment or program effect.
+title: "[Observation] "
+body:
+  - type: textarea
+    id: observation
+    attributes:
+      label: What changed?
+      description: Describe the public behavior you observed. Separate your interpretation from the evidence.
+    validations:
+      required: true
+  - type: input
+    id: when
+    attributes:
+      label: World date or minute
+      description: For a local experiment, include the seed and commit.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: How can another reader check this?
+      description: Include an Observer link, revision, citizen number, event ID or minimal reproduction. Remove session details, private messages and personal information.
+    validations:
+      required: true

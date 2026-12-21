@@ -65,3 +65,48 @@ test('contributor workflow is discoverable and structured',()=>{
   assert.equal(exists('.github/ISSUE_TEMPLATE/bug_report.yml'),true);
   assert.equal(exists('.github/ISSUE_TEMPLATE/feature_request.yml'),true);
 });
+
+test('the repository entry points reach published material and the first-hour example',async()=>{
+  for(const name of ['README.md','CONTRIBUTING.md','docs/README.md','docs/experiments.md','.github/SUPPORT.md']){
+    const source=read(name);
+    for(const [,target] of source.matchAll(/\]\(([^ )]+)\)/g)){
+      if(/^(?:https?:|#)/.test(target))continue;
+      assert.ok(fs.existsSync(new URL(target,new URL('../'+name,import.meta.url))),name+' → '+target);
+    }
+  }
+  assert.match(read('README.md'),/node examples\/first-hour.mjs/);
+  const {firstHour}=await import('../examples/first-hour.mjs');
+  const results=firstHour();
+  assert.deepEqual(results.map(row=>row.minute),[1,15,30,60]);
+  assert.ok(results.every(row=>row.living>0&&row.living<=row.population));
+  assert.ok(results.every(row=>Object.values(row.actions).reduce((a,b)=>a+b,0)===row.living));
+  assert.notEqual(results[0].ledgerHead,results.at(-1).ledgerHead);
+});
+
+test('both indexed pages identify the source repository and a shareable image',()=>{
+  const sitemap=read('site/sitemap.xml');
+  for(const path of ['','field-notes/']){
+    const html=read('site/'+path+'index.html');
+    const url='https://cymonia.pages.dev/'+path;
+    assert.ok(html.includes('rel="canonical" href="'+url+'"'));
+    assert.ok(sitemap.includes('<loc>'+url+'</loc>'));
+    const image=html.match(/property="og:image" content="https:\/\/cymonia.pages.dev\/([^"]+)"/)[1];
+    assert.ok(exists('site/'+image));
+    assert.ok(html.includes('name="twitter:image" content="https://cymonia.pages.dev/'+image+'"'));
+    const schema=JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
+    assert.ok(schema['@graph'].some(item=>item['@type']==='SoftwareSourceCode'&&
+      item.codeRepository==='https://github.com/SignalLayerLabs/CYMONIA'));
+  }
+  assert.match(read('site/index.html'),/href="\/field-notes\/"/);
+});
+
+test('the field note quotes the public program and its recorded write',async()=>{
+  const {createHash}=await import('node:crypto');
+  const {source,statement,application}=JSON.parse(read('site/field-notes/chronos.json'));
+  assert.equal(createHash('sha256').update(source).digest('hex'),application.hash);
+  assert.equal(statement.actorId,application.actorId);
+  const note=read('site/field-notes/index.html');
+  assert.ok(note.includes(statement.text));
+  const effect=application.effects.find(e=>e.path.endsWith('.fsm_lastTick'));
+  for(const minute of [effect.before,effect.after])assert.ok(note.includes(minute.toLocaleString('en-US')));
+});

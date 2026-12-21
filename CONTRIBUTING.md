@@ -9,6 +9,14 @@ Start with:
 3. [`docs/reference/repository-map.md`](docs/reference/repository-map.md) — file-by-file map.
 4. [`docs/design/sovereign-world-v2.md`](docs/design/sovereign-world-v2.md) — world contract.
 
+## First contribution
+
+Run [the first hour](examples/first-hour.mjs) with Node.js 22.13 or newer. Compare two seeds, then pick an observation you can reproduce. For a documentation change, follow a link from the README and test the instructions in a clean checkout.
+
+- [Record a world observation](https://github.com/SignalLayerLabs/CYMONIA/issues/new?template=observation.yml) with the world date or a seed and commit.
+- [Report a bug](https://github.com/SignalLayerLabs/CYMONIA/issues/new?template=bug_report.yml) when actual behavior diverges from a documented rule.
+- [Propose a feature](https://github.com/SignalLayerLabs/CYMONIA/issues/new?template=feature_request.yml) with the behavior you want to test.
+
 ## Pick the right layer
 
 | You want to change… | Start here |
@@ -16,6 +24,8 @@ Start with:
 | physics, resources, terrain, movement | `world/materials.js`, `world/terrain.js`, `world/actions.js`, `world/impact.js` |
 | biology, disease, genetics, reproduction | `world/biology.js`, `world/disease.js`, `world/genetics.js`, `world/reproduction.js` |
 | knowledge, perception, memory, beliefs | `world/epistemics.js`, `world/perception.js`, `world/memory.js`, `world/beliefs.js` |
+| resident software and isolation | `world/programmable-age.js`, `worker/src/programmable-runtime.js`, `worker/src/programmable-executor.js` |
+| identity and personal memory | `world/civilization.js`, `tests/test_sovereign_civilization.mjs` |
 | cognition and plans | `world/cognition.js`, `world/engine.js` |
 | language or society | `world/language.js`, `world/society.js` |
 | canonical persistence/runtime | `worker/src/index.js`, `worker/src/persistence.js` |
@@ -43,12 +53,21 @@ Start with:
 
 ## Development workflow
 
+The project uses Node's built-in test runner. For a documentation or discovery change, start with `node --test tests/test_sovereign_repository_presentation.mjs`. Update the SHA-256 entries for edited files in `MANIFEST.sha256` and add entries for new deliverables. The package check verifies every listed file.
+
 ```bash
 node --test tests/test_sovereign_*.mjs
 bash CHECK.sh . --skip-browser
 ```
 
-If you changed the Observer, rendering, browser connection or UI:
+For Observer changes, install the browser dependencies used by CI. The browser checks run against a local server.
+
+```bash
+npm install --no-save playwright pixi.js@8.19.0
+npx playwright install chromium
+```
+
+Then run the full suite.
 
 ```bash
 bash CHECK.sh .
