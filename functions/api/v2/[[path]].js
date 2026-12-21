@@ -14,7 +14,7 @@ export async function onRequest({request,env}){
   try{
     const p=routePath(request);
     if(request.method==='GET'&&p==='/health')return proxy(request,env,{path:'/health'});
-    if(request.method==='GET'&&['/state','/history'].includes(p))return proxy(request,env);
+    if(request.method==='GET'&&['/state','/scene','/history'].includes(p))return proxy(request,env);
     if(request.method==='GET'&&(p.startsWith('/why/')||p.startsWith('/age/source/')))return proxy(request,env);
     if(request.method==='GET'&&p==='/stream')return proxy(request,env);
     if(request.method==='POST'&&p==='/avatar'){

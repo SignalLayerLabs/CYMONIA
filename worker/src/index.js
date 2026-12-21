@@ -23,11 +23,11 @@ import {
   takeCognitionCandidate,
   trimCitizenMemories,
 } from '../../world/index.js';
+import {collectFirstScene,firstScenes} from './observer-scene.js';
 import {
   SAFE_ROW_WRITE_BUDGET,
   EMERGENCY_ROW_WRITE_BUDGET,
   encodeWorldSnapshotParts,
-  streamSnapshotArray,
   decodeWorldSnapshot,
   snapshotJsonStream,
   observerGzipBody,
@@ -1045,7 +1045,8 @@ export class SovereignWorld {
       ...this.world,
       clock:{...clock},
       ledgerHead,
-    },undefined,{collect:streamSnapshotArray});
+    },undefined,{collect:records=>records});
+    const finishScene=collectFirstScene(publicState);
     const committedHistory={entries:[...(publicState.history||[])]};
     const encoded=await encodeWorldSnapshotParts(publicState,{
       clock:publicState.clock,
@@ -1056,8 +1057,13 @@ export class SovereignWorld {
       onProgress:()=>this.yieldRuntime({syncStorage:false}),
     });
     const snapshot=joinSnapshot(encoded.parts);
-    if(capture)return {format:'public-checkpoint-v1',worldId:this.world.worldId,worldMinute:minute,
-      ledgerHead,encoded:snapshot,history:committedHistory};
+    if(capture){
+      const checkpoint={format:'public-checkpoint-v1',worldId:this.world.worldId,worldMinute:minute,
+        ledgerHead,encoded:snapshot,history:committedHistory};
+      try{await finishScene(checkpoint);}
+      catch{console.warn('CYMONIA_SCENE_FALLBACK');}
+      return checkpoint;
+    }
     this.committedPublicSnapshot=snapshot;
     this.committedPublicWorldMinute=minute;
     this.committedHistory=committedHistory;
@@ -1750,7 +1756,7 @@ export class SovereignWorld {
         persistence:'durable-object-sqlite-gzip-slotted'
       });
     }
-    if(request.method==='GET'&&(path==='/'||path==='/state')){
+    if(request.method==='GET'&&(path==='/'||path==='/state'||path==='/scene')){
       const persistedMinute=Number(this.lastPersistedWorldMinute);
       const publicStale=
         !this.committedPublicSnapshot||
@@ -1773,8 +1779,11 @@ export class SovereignWorld {
       }
 
       if(this.committedPublicSnapshot){
-        const headers={'cache-control':'no-store','vary':'Accept-Encoding','etag':this.publicETag};
-        if(request.headers.get('if-none-match')===this.publicETag)
+        const scene=path==='/scene'&&firstScenes.get(this.durablePublicSnapshot);
+        const snapshot=scene||this.committedPublicSnapshot;
+        const tag=scene?this.publicETag.replace('W/"','W/"scene-'):this.publicETag;
+        const headers={'cache-control':'no-store','vary':'Accept-Encoding','etag':tag};
+        if(request.headers.get('if-none-match')===tag)
           return new Response(null,{status:304,headers});
         const acceptsGzip=(request.headers.get('accept-encoding')||'').split(',').some(value=>{
           const [encoding,...parameters]=value.trim().toLowerCase().split(';');
@@ -1785,8 +1794,8 @@ export class SovereignWorld {
         });
         return new Response(
           acceptsGzip
-            ?observerGzipBody(this.committedPublicSnapshot)
-            :snapshotJsonStream(this.committedPublicSnapshot),
+            ?observerGzipBody(snapshot)
+            :snapshotJsonStream(snapshot),
           {encodeBody:'manual',headers:{
             'content-type':'application/json; charset=utf-8',
             ...headers,
