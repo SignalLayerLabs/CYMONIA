@@ -7,6 +7,10 @@ import {nearestDryLandPoint,isWaterTerrainKind} from './terrain.js';
 import {actionEfficiency,recordPractice,recordTravel} from './living-world.js';
 import {validatePhysicalAction} from './physical-actions.js';
 
+export function planningQuantum(world){
+  return world.actionQuantumMinutes??(world.objects?.length>=24576?30:5);
+}
+
 export function startAction(world,citizen,spec,at=world.clock.worldMinute){
   if(!citizen.alive)throw new Error('citizen_dead');
   if(citizen.currentActionId)throw new Error('citizen_busy');
@@ -28,7 +32,9 @@ export function startAction(world,citizen,spec,at=world.clock.worldMinute){
   // actors share one physical integration. Never shorten travel or work.
   // Direct actions and existing commitments retain their exact timing.
   if(spec.planId&&world.objects?.length>=8192){
-    const quantum=world.actionQuantumMinutes??5;
+    // Very large scenes share the existing half-hour integration boundary.
+    // Residents may still change the cadence. Never rewrite a running plan.
+    const quantum=planningQuantum(world);
     if(Number.isSafeInteger(quantum)&&quantum>1){
       const end=Math.ceil((at+duration)/quantum)*quantum;
       if(Number.isSafeInteger(end))duration=end-at;

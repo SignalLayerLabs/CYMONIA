@@ -885,3 +885,24 @@ test('one voluntary turn can both express a view and launch a native application
   assert.equal(out.programmableAge.applications[0].outputPreview,'0');
   assert.equal(out.programmableAge.applications[0].actorId,out.civilization.statements[0].actorId);
 });
+
+test('guest clocks can compare personal samples across pulses without exposing host time or accounts',async()=>{
+  const w=createSovereignGenesis({realEpochMs:500000}),a=w.citizens[0],age=host.discover(w,a);
+  a.externalId=123456;
+  for(let i=0;i<30;i++)a['field'+i]=i;
+  age.time={minute:90,anchor:0,rate:2};
+  await host.turn(w,a,{action:'create',goal:'Compare time',intervalMinutes:1,revision:0,body:`
+    if (self.externalId!==undefined) throw Error('private');
+    const elapsed=world.minute-(self.sampleMinute??world.minute);
+    self.sampleMinute=world.minute;
+    world.log(self.id,elapsed);
+    return {elapsed,now:world.minute};
+  `});
+  assert.deepEqual(age.applications?.[0].output,{elapsed:0,now:90},age.projects[a.id].feedback);
+  w.clock.worldMinute+=7;
+  await host.pulseApplication(w);
+  assert.deepEqual(age.applications[0].output,{elapsed:14,now:104});
+  assert.equal(a.sampleMinute,104);
+  assert.equal(Object.hasOwn(w,'minute'),false);
+  assert.equal(Object.hasOwn(w,'log'),false);
+});

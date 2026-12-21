@@ -6,7 +6,7 @@ import {temporaryShelters} from './terrain.js';
 import {worldMinuteAt} from './clock.js';
 import {advanceEnvironment} from './environment.js';
 import {advanceBody,killCitizen,restoreHydration,restoreCalories} from './biology.js';
-import {completeDueActions,activeAction,startAction,positionAt} from './actions.js';
+import {completeDueActions,activeAction,startAction,positionAt,planningQuantum} from './actions.js';
 import {learn,knows,knowsEntity} from './epistemics.js';
 import {recordMemory,decayMemories} from './memory.js';
 import {appendEvent} from './ledger.js';
@@ -61,9 +61,12 @@ function runReflex(world,citizen,at){
     }
   }
   // If even the safe action fails, the alarm handler must see the error.
-  if(!citizen.currentActionId)startAction(world,citizen,{
-    type:'OBSERVE',durationMinutes:10,purpose:'orientation'
-  },at);
+  if(!citizen.currentActionId){
+    const quantum=planningQuantum(world);
+    const duration=Number.isSafeInteger(quantum)&&quantum>10&&quantum<=30?
+      Math.ceil((at+10)/quantum)*quantum-at:10;
+    startAction(world,citizen,{type:'OBSERVE',durationMinutes:duration,purpose:'orientation'},at);
+  }
 }
 function gather(world,c,a,at){
   const d=world.resourceDeposits.find(x=>x.id===a.targetId);
