@@ -1,4 +1,5 @@
 import {introduceCivilization} from '../../world/civilization.js';
+import {planningQuantum} from '../../world/actions.js';
 import {advanceEnvironment} from '../../world/environment.js';
 import {advanceWorldSteps,nextWorldBoundary} from '../../world/engine.js';
 import {applySystemRepair,applyHumanSystemRepair,applyShoreRepair} from '../../world/system-repair.js';
@@ -1254,7 +1255,18 @@ export class SovereignWorld {
       };
       const advancementStartedAt=Date.now();
       console.log('CYMONIA_ADVANCE_BEGIN',JSON.stringify({worldMinute:this.world.clock.worldMinute}));
-      const progress=await advance(Date.now(),{maxSegments:deferCheckpoint?Math.min(1,maxSegments):maxSegments,targetWorldMinute:this.pendingAdvanceTarget??Infinity});
+      // A late wake can be offset from the synchronized completions. End
+      // this pulse there instead of running a second short integration on
+      // every subsequent pulse. Leave continuations and custom clocks alone.
+      let targetWorldMinute=this.pendingAdvanceTarget??Infinity;
+      if(deferCheckpoint&&this.pendingAdvanceTarget==null&&this.hasLargeResidentWorld()&&
+         !age?.installation?.replacesSimulation&&planningQuantum(this.world)===ALARM_MAX_ADVANCE_WORLD_MINUTES){
+        const from=this.world.clock.worldMinute;
+        const limit=Math.min(worldMinuteAt(this.world,advancementStartedAt),from+maxCatchup);
+        const aligned=Math.floor(limit/ALARM_MAX_ADVANCE_WORLD_MINUTES)*ALARM_MAX_ADVANCE_WORLD_MINUTES;
+        if(aligned>from)targetWorldMinute=aligned;
+      }
+      const progress=await advance(advancementStartedAt,{maxSegments:deferCheckpoint?Math.min(1,maxSegments):maxSegments,targetWorldMinute});
       // Discovery bursts must not retain an unbounded ledger until the next
       // checkpoint; preserve the same hot history window and hash-chain anchor.
       compactLedger(this.world,HOT_LEDGER_EVENTS);
@@ -1288,7 +1300,11 @@ export class SovereignWorld {
       // Repeated full snapshots can take longer than the small batch of
       // physics they publish. A late mature world can use another bounded
       // interval to catch up before paying for the next full snapshot.
-      const catchingUp=deferCheckpoint&&this.hasLargeResidentWorld()&&
+      // Extra catch-up work is useful only while the last published view
+      // is fresh. Reserve time for compression before the 120 second stall
+      // threshold. The normal row-budget interval still applies.
+      const publicationAging=Date.now()-this.lastCompletedCheckpointRealMs>=75_000;
+      const catchingUp=deferCheckpoint&&this.hasLargeResidentWorld()&&!publicationAging&&
         progress.lagWorldMinutes>ALARM_MAX_ADVANCE_WORLD_MINUTES&&minutesSinceCheckpoint<2*checkpointInterval;
       const checkpointDue=minutesSinceCheckpoint>=checkpointInterval&&!catchingUp;
 

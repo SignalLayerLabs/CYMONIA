@@ -240,3 +240,32 @@ test('a cooperative recovery boundary preserves every simultaneous action and ma
   assert.deepEqual(actual,expected);
   assert.deepEqual(parallel,full);
 });
+
+test('late large-world pulses end on the shared action boundary without a second partial physics pass',async t=>{
+  const {instance}=pulseRuntime(t),world=instance.world;
+  world.actionQuantumMinutes=30;
+  instance.lastSnapshotChunkCount=20;
+  instance.yieldRuntime=async()=>{};
+  for(const a of world.actions)if(a.status==='active')a.endsWorldMinute=30;
+  const expected=structuredClone(world);
+  advanceWorldTo(expected,30000);
+  await instance.tick(30,360,{maxSegments:30,deferCheckpoint:true});
+  assert.equal(world.clock.worldMinute,30);
+  assert.deepEqual(world,expected);
+  // A continuation must still honor its original target, even off-grid.
+  instance.pendingAdvanceTarget=37;
+  await instance.tick(30,360,{maxSegments:30,deferCheckpoint:true});
+  assert.equal(world.clock.worldMinute,37);
+});
+
+test('a late resident world with slow pulses publishes progress at the normal checkpoint interval',async t=>{
+  const {instance}=pulseRuntime(t);
+  instance.lastSnapshotChunkCount=20;
+  instance.lastCompletedCheckpointRealMs=1000;
+  instance.yieldRuntime=async()=>{};
+  const cadence=instance.checkpointIntervalWorldMinutes();
+  t.mock.method(Date,'now',()=>240000);
+  while(instance.world.clock.worldMinute<cadence)
+    await instance.tick(30,360,{maxSegments:30,deferCheckpoint:true});
+  assert.equal(instance.pendingCheckpoint,true);
+});
