@@ -38,7 +38,7 @@ function renderWorldPresentation(frame){
     canvas.hidden=false;
   }catch{return;}
 }
-function acceptWorld(world,meta={}){state.citizenLabels=indexCitizenLabels(world.citizens);if(meta.canonical)rememberDialogue(world);state.world=world;state.renderer?.setState(world);renderWorldPresentation(world.presentation?.frame);state.renderer?.setOwnedCitizen?.(state.myAvatar?.citizenId||null);$('worldLoader')?.classList.add('ready');renderAll();}
+function acceptWorld(world,meta={}){if(world===state.world)return;state.citizenLabels=indexCitizenLabels(world.citizens);if(meta.canonical)rememberDialogue(world);state.world=world;state.renderer?.setState(world);renderWorldPresentation(world.presentation?.frame);state.renderer?.setOwnedCitizen?.(state.myAvatar?.citizenId||null);$('worldLoader')?.classList.add('ready');renderAll();}
 function renderTop(){
   const w=state.world;if(!w)return;
   const living=w.citizens.filter(c=>c.alive).length,embodied=w.citizens.length,human=w.citizens.filter(c=>c.kind==='HUMAN_LINKED').length,climate=climateState(w),visibility=state.renderer?.populationVisibility?.()||{visible:living,total:living};
@@ -623,14 +623,23 @@ async function boot(){
   // Rendering must never depend on network availability.
   requestAnimationFrame(frame);
 
-  // Session ownership is resolved before the first canonical state fetch so
-  // an authenticated user's idempotent HUMAN_LINKED embodiment is visible immediately.
-  await refreshMyAvatar({quiet:true});
+  // Account linking may wait for a write. Visitors can see the public world
+  // immediately and the ownership marker is applied as soon as both arrive.
+  const avatar=refreshMyAvatar({quiet:true});
+  const validators=new WeakMap();
 
   state.connection=new ObserverConnection({
     fetchState:async({signal})=>{
-      const d=await getJSON('/api/v2/state',{signal});
-      return d.world;
+      const previous=state.connection.lastCanonical;
+      const tag=previous&&validators.get(previous);
+      const response=await fetch('/api/v2/state',{signal,priority:'high',
+        headers:tag?{'If-None-Match':tag}:{}});
+      if(response.status===304&&tag)return previous;
+      if(!response.ok)throw new Error(String(response.status));
+      const {world}=await response.json();
+      const nextTag=response.headers.get('etag');
+      if(nextTag&&world&&typeof world==='object')validators.set(world,nextTag);
+      return world;
     },
     loadReplay:async()=>{
       const d=await getJSON('data/sovereign-genesis.json');
@@ -651,5 +660,8 @@ async function boot(){
   });
 
   await state.connection.start();
+  const linked=await avatar;
+  if(linked?.citizenId&&state.connection.lastCanonical&&!currentOwnedCitizen())
+    await state.connection.refreshNow();
 }
 boot().catch(error=>{setConnectionMode(CONNECTION.RECONNECTING);$('worldLoader').querySelector('span').textContent=`World link unavailable: ${error.message}`;});

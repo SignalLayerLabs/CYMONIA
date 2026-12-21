@@ -25,7 +25,10 @@ export class SovereignRenderer{
     const oldId=this.state?.worldId;this.state=state;
     this.citizenOffsets=citizenDisplayOffsets(state);
     this.visualIndex=canonicalVisualIndex(state);
-    this.gpu?.setState(state,this.citizenOffsets);this.gpuCanvas=this.gpu?.app?.canvas||null;
+    // Observer snapshots are replaced as a unit. Index each one once for
+    // both renderers instead of walking inventories on every animation frame.
+    this.sceneKey=staticSceneKey(state);
+    this.gpu?.setState(state,this.citizenOffsets,this.visualIndex,this.sceneKey);this.gpuCanvas=this.gpu?.app?.canvas||null;
 
     const r=this.canvas.getBoundingClientRect();
     this.camera.width=r.width;this.camera.height=r.height;
@@ -126,7 +129,7 @@ export class SovereignRenderer{
   drawCampCircle(ctx,light){const p=this.project(50,50,terrainAtPublic(this.state,50,50).elevation);ctx.strokeStyle=`rgba(222,190,111,${.24*(1-light.night)+.16})`;ctx.setLineDash([5,7]);ctx.beginPath();ctx.ellipse(p.x,p.y,70*this.camera.zoom,50*this.camera.zoom,0,0,TAU);ctx.stroke();ctx.setLineDash([]);}
   drawWorldObjects(ctx,r,light,minute,nowMs=performance.now()){
     if(this.overlay==='relations')this.drawRelations(ctx,minute);
-    const key=staticSceneKey(this.state);
+    const key=this.sceneKey??staticSceneKey(this.state);
     if(key!==this.artKey){this.artEntries=sceneEntries(this.state);this.artKey=key;}
     if(!this.visualIndex)this.visualIndex=canonicalVisualIndex(this.state);
     const entries=[...this.artEntries];
