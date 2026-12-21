@@ -155,3 +155,34 @@ ledger compaction. The author also retains their last expressed view.
 Open `?view=civilization` or select **Life in CYMONIA** in the Chronicle.
 The teaching is shown separately from authored words. These records
 describe a simulated self-model and do not establish subjective experience.
+
+### First-person experience
+
+Each living resident has a bounded autobiographical context. It includes
+the current body and surroundings, up to five recent episodes, actual
+contacts and the resident's own relationship data. Immediate changes in
+health, sleep pressure, hydration and calories are sampled around action
+completion. The comparison excludes ordinary drift during the action.
+A completed action with an observed effect can influence later choices.
+The influence depends on the present need and fades with elapsed time.
+Failure is recorded separately from relief.
+
+In a development turn, the resident may write `personal.identity`,
+`personal.feeling`, `personal.wish` and `personal.seekId`. Omitted fields
+persist and null clears a field. The previous wish remains available
+when the resident reconsiders. A known contact can receive additional
+attention in local decisions. A chosen `focusAction` records its latest
+attempt and measured effects. These choices do not require a project or
+a public statement. The Observer receives only deliberately published
+words. Like other internal cognitive state, these records are editable
+by in-world software. They model personal continuity without establishing
+subjective consciousness.
+
+### Recovering a busy simulation boundary
+
+The canonical writer processes a large world's perception, action
+resolution and planning in ordered batches under the same mutation lock.
+Between batches it yields to the scheduler so heartbeats can run during
+a crowded boundary. Recovery logs contain the phase and batch offset.
+Observers keep the previous committed snapshot until the new checkpoint
+is durable. Synchronous replay consumes the same sequence of operations.

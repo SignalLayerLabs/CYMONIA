@@ -96,3 +96,57 @@ test('the worker delivers only intentional statements across the inference and s
   assert.equal(out.statements[0].text,'My days here belong to me.');
   assert.doesNotMatch(JSON.stringify(out),/private direction/);
 });
+
+test('residents can revise a personal wish and seek a known person without publishing their thoughts',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage,env),w=instance.world,[a,b,other]=w.citizens;
+  await instance.tick();
+  const host=createProgrammableHost(null,{},'test');
+  if(!a.knownEntityIds.includes(b.id))a.knownEntityIds.push(b.id);
+  const option={family:'communicate',targetId:b.id,key:'talk',proposal:{actions:[{type:'COMMUNICATE'}]}};
+  const before=scoreAffordance(w,a,option);
+  const personal={identity:'I notice small things.',feeling:'I am nervous.',wish:'I want to ask for help.',seekId:b.id};
+  assert.ok(await host.turn(w,a,{action:'reflect',personal}));
+  assert.ok(scoreAffordance(w,a,option)>before);
+  await host.turn(w,a,{action:'pass',personal:{wish:'I want to listen.',seekId:'unknown'}});
+  const remembered=host.context(w,a).life.personal;
+  assert.equal(remembered.previousWish,personal.wish);
+  assert.equal(remembered.seekId,b.id);
+  assert.equal(remembered.people[0].id,b.id);
+  assert.equal(host.context(w,other).life.personal.identity,undefined);
+  assert.equal(publicWorld(w).civilization.statements.length,0);
+  assert.ok(!JSON.stringify(publicWorld(w)).includes(personal.identity));
+  await instance.persist({forceSeal:true});
+  const recovered=(await wake(storage,env)).instance.world;
+  const mine=buildCognitiveContext(recovered,recovered.citizens[0]).life.personal;
+  assert.equal(mine.identity,personal.identity);
+  assert.equal(mine.feeling,personal.feeling);
+  assert.equal(mine.wish,'I want to listen.');
+  await host.turn(recovered,recovered.citizens[0],{action:'reflect',personal:{seekId:null,feeling:null}});
+  assert.equal(host.context(recovered,recovered.citizens[0]).life.personal.seekId,null);
+  assert.ok(verifyLedger(recovered));
+});
+
+test('a completed sleep leaves a measured memory and becomes relevant again with fatigue',async()=>{
+  const {introduceCivilization,rememberedPreference,rememberAction}=await import('../world/civilization.js');
+  const {startAction,interruptAction}=await import('../world/actions.js');
+  const w=createSovereignGenesis({realEpochMs:0}),a=w.citizens[0];
+  introduceCivilization(w);
+  interruptAction(w,a,'fixture');
+  a.body.sleepPressure=80;
+  a.cognition.life.focusAction='SLEEP';
+  const action=startAction(w,a,{type:'SLEEP',durationMinutes:2},0);
+  advanceWorldTo(w,action.endsWorldMinute*1000);
+  const life=buildCognitiveContext(w,a).life.personal;
+  assert.equal(life.lastAttempt.changes.sleepPressure,-55);
+  assert.equal(life.episodes.at(-1).type,'SLEEP');
+  const rested=rememberedPreference(a,[action],null,w.clock.worldMinute);
+  a.body.sleepPressure=90;
+  const tired=rememberedPreference(a,[action],null,w.clock.worldMinute);
+  assert.ok(tired>rested&&rested>0);
+  assert.ok(rememberedPreference(a,[action],null,w.clock.worldMinute+1440)<tired);
+  for(let i=1;i<=16;i++)rememberAction(a,{type:'SLEEP',endsWorldMinute:200*i},false);
+  assert.equal(a.cognition.life.episodes.length,5);
+  assert.equal(a.cognition.life.lastAttempt.resolved,false);
+  assert.equal(rememberedPreference(a,[action],null,3400),0);
+});

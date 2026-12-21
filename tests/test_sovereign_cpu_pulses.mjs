@@ -228,3 +228,15 @@ test('local-only autonomy saves a scheduled checkpoint without invoking the exte
   assert.equal(saved.length,1);
   assert.equal(instance.pendingCheckpoint,false);
 });
+
+test('a cooperative recovery boundary preserves every simultaneous action and matches synchronous replay',async()=>{
+  const full=activeWorld();
+  for(const a of full.actions)if(a.status==='active')a.endsWorldMinute=2;
+  const parallel=structuredClone(full);
+  const expected=advanceWorldBounded(full,999000,30,360,{maxSegments:1});
+  let yields=0;
+  const actual=await advanceWorldBounded(parallel,999000,30,360,{maxSegments:1,cooperate:async()=>{yields++;}});
+  assert.ok(yields>20);
+  assert.deepEqual(actual,expected);
+  assert.deepEqual(parallel,full);
+});
