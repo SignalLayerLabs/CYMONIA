@@ -10,13 +10,16 @@ The production topology is:
 4. Pages project `cymonia` from `wrangler.toml`.
 5. Pages service binding `WORLD_SERVICE` -> `cymonia-sovereign-world`.
 6. Existing D1 binding `CYMONIA_DB` for identity/session metadata.
+7. Private Worker `cymonia-programmable-executor` from `wrangler.executor.toml`, reached through the `PROGRAMMABLE_EXECUTOR` service binding.
 
 ## Deployment order
 
-Deploy the world Worker first, then Pages:
+Build the source bundle, deploy the isolated JavaScript executor, then deploy the world Worker and Pages.
 
 ```bash
 npm install --no-save wrangler@4
+node scripts/build_programmable_source.mjs
+npx wrangler deploy --config wrangler.executor.toml
 npx wrangler deploy --config wrangler.world.toml
 node scripts/build_sovereign_genesis.mjs
 npx wrangler pages deploy site --project-name cymonia --branch main
@@ -44,11 +47,11 @@ Then open the production site and verify that it enters the game-only Observer d
 
 ## Runtime reliability guardrails
 
-The canonical world uses a fifteen-second Durable Object alarm cadence. This divides simulation CPU across four invocations per real minute while preserving the original world clock and one-checkpoint-per-60-world-minute schedule.
+A scheduled Worker sends heartbeats to the Durable Object. Alarms and a local timer share simulation work. Checkpoint cadence depends on snapshot size, write budget and accumulated lag.
 
 Snapshot persistence uses a 40,000-row soft daily budget and a 60,000-row emergency ceiling, both below the 100,000 free-tier account ceiling. The remaining capacity is intentional headroom for alarms, SQLite index effects, migrations, and other account-level Durable Object writes.
 
-Production Observer transport is canonical REST polling every 10 seconds through `/api/v2/state`. The endpoint streams the compressed committed public snapshot, and `ObserverConnection` preserves world identity, rejects clock regression, retries transient outages, and keeps rendering the last canonical state while degraded.
+The Observer first requests `/api/v2/scene`. When a compact map is available it requests `/api/v2/state` immediately for the remaining details. Subsequent polls revalidate the last public snapshot every ten seconds. `ObserverConnection` preserves world identity, rejects clock regression and keeps rendering the last confirmed state while reconnecting.
 
 WebSocket support is quarantined from production after repeated `1006` abnormal closures were reproduced both through Pages and through the direct Sovereign Worker endpoint while canonical REST health continued to advance and persist successfully. The server-side WebSocket implementation remains available for isolated diagnostics, but deployment correctness no longer depends on it. See [Realtime transport quarantine](direct-websocket-topology.md).
 

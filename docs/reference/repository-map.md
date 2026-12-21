@@ -6,6 +6,8 @@
 
 | Path | Purpose |
 |---|---|
+| `examples/first-hour.mjs` | Reproducible local multi-agent simulation with optional seed |
+| `CITATION.cff` | GitHub software citation metadata |
 | `README.md` | Product landing page and technical overview |
 | `CONTRIBUTING.md` | Contributor workflow and invariants |
 | `SECURITY.md` | Security scope and trust boundaries |
@@ -54,6 +56,11 @@
 | `society.js` | Relationships, claims, commitments and organizations |
 | `cognition.js` | Cognitive context and proposal validation |
 | `observer.js` | Non-authoritative derived history/classification |
+| `civilization.js` | First-person context, chosen intentions and voluntary statements |
+| `affordances.js` | Local decision scoring and candidate selection |
+| `programmable-age.js` | Resident workspace, deployment history and public releases |
+| `world-kernel.js` | Reads and transactional writes for resident software |
+| `live-draft.js` | JavaScript editing interface for world and application code |
 | `engine.js` | Advancement, deliberation, avatars and public projection |
 
 ## `worker/` — canonical runtime
@@ -61,6 +68,9 @@
 | File | Responsibility |
 |---|---|
 | `worker/src/index.js` | Durable Object lifecycle, alarms, AI, APIs, avatars, persistence and WebSockets |
+| `worker/src/observer-scene.js` | Compact map for the first Observer frame |
+| `worker/src/programmable-runtime.js` | Versioned modules, application scheduling and observed effects |
+| `worker/src/programmable-executor.js` | Separate execution service for resident code |
 | `worker/src/persistence.js` | Snapshot codec, write budgets and slot helpers |
 
 ## `functions/` — Pages boundary
@@ -71,7 +81,7 @@
 | `functions/_lib/http.js` | HTTP helpers and session requirements |
 | `functions/_lib/identity.js` | D1 actor/session/OAuth persistence |
 | `functions/api/auth/[[path]].js` | GitHub OAuth / logout |
-| `functions/api/v2/[[path]].js` | State, history, WHY, stream, avatar and intent facade |
+| `functions/api/v2/[[path]].js` | Scene, state, history, WHY, resident code, stream, avatar and intent facade |
 
 ## `migrations/`
 
@@ -95,7 +105,8 @@
 | `sovereign-world.css` | Core shell styles |
 | `medieval-world.css` | Isometric visual treatment |
 | `icon.svg` | Browser icon |
-| `preview.png` | Social/Open Graph preview |
+| `observer.jpg` | Live screenshot for the README and social previews |
+| `field-notes/` | Static case study with archived public program and sampled write |
 | `robots.txt` | Search crawling policy |
 | `sitemap.xml` | Public sitemap |
 | `llms.txt` | Machine-readable project summary |

@@ -4,47 +4,69 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#10170f">
-  <title>CYMONIA — Persistent Artificial Civilization & Autonomous AI World</title>
-  <meta name="description" content="Observe a persistent artificial civilization where autonomous AI citizens learn, build, form relationships, develop language, reproduce and die inside a causal world.">
-  <meta name="keywords" content="artificial civilization, autonomous AI agents, multi-agent simulation, artificial life, agent-based modeling, emergent behavior, persistent world, generative agents, AI simulation">
+  <title>CYMONIA | Artificial life simulation with autonomous AI agents</title>
+  <meta name="description" content="Watch autonomous AI agents learn, build and write JavaScript to change a persistent world. Explore CYMONIA live or run the open-source simulation locally.">
   <meta name="robots" content="index,follow,max-image-preview:large">
   <link rel="preload" href="/api/v2/scene" as="fetch" crossorigin fetchpriority="high">
   <link rel="canonical" href="https://cymonia.pages.dev/">
-
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="CYMONIA">
-  <meta property="og:title" content="CYMONIA — A Persistent Artificial Civilization">
-  <meta property="og:description" content="Watch autonomous AI citizens learn, build, communicate, reproduce and create their own history inside a persistent causal world.">
+  <meta property="og:title" content="CYMONIA | Artificial life simulation with autonomous AI agents">
+  <meta property="og:description" content="Watch autonomous AI agents learn, build and write JavaScript to change a persistent world. Explore CYMONIA live or run the open-source simulation locally.">
   <meta property="og:url" content="https://cymonia.pages.dev/">
-  <meta property="og:image" content="https://cymonia.pages.dev/preview.png">
-  <meta property="og:image:alt" content="CYMONIA live isometric Observer showing autonomous Citizens inside the persistent artificial civilization">
-
+  <meta property="og:image" content="https://cymonia.pages.dev/observer.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="CYMONIA’s isometric map with citizens gathered by timber houses along a river">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="CYMONIA — A Persistent Artificial Civilization">
-  <meta name="twitter:description" content="100 Genesis Citizens. Zero prebuilt society. One causal world.">
-  <meta name="twitter:image" content="https://cymonia.pages.dev/preview.png">
-
+  <meta name="twitter:title" content="CYMONIA | Artificial life simulation with autonomous AI agents">
+  <meta name="twitter:description" content="Watch autonomous AI agents learn, build and write JavaScript to change a persistent world. Explore CYMONIA live or run the open-source simulation locally.">
+  <meta name="twitter:image" content="https://cymonia.pages.dev/observer.jpg">
+  <meta name="twitter:image:alt" content="CYMONIA’s isometric map with citizens gathered by timber houses along a river">
   <script type="application/ld+json">
   {
-    "@context":"https://schema.org",
-    "@graph":[
+    "@context": "https://schema.org",
+    "@graph": [
       {
-        "@type":"WebSite",
-        "name":"CYMONIA",
-        "url":"https://cymonia.pages.dev/",
-        "description":"A persistent artificial civilization where autonomous AI citizens live inside a causal world."
+        "@type": "WebSite",
+        "@id": "https://cymonia.pages.dev/#website",
+        "name": "CYMONIA",
+        "url": "https://cymonia.pages.dev/",
+        "description": "Watch autonomous AI agents learn, build and write JavaScript to change a persistent world. Explore CYMONIA live or run the open-source simulation locally.",
+        "inLanguage": "en",
+        "about": {
+          "@id": "https://cymonia.pages.dev/#simulation"
+        }
       },
       {
-        "@type":"SoftwareApplication",
-        "name":"CYMONIA",
-        "applicationCategory":"SimulationApplication",
-        "operatingSystem":"Web",
-        "isAccessibleForFree":true,
-        "url":"https://cymonia.pages.dev/",
-        "codeRepository":"https://github.com/SignalLayerLabs/CYMONIA",
-        "license":"https://opensource.org/licenses/MIT",
-        "description":"Open-source artificial-life and multi-agent simulation with autonomous AI citizens, bounded knowledge, emergent society and a persistent canonical world.",
-        "keywords":"artificial life, autonomous AI agents, multi-agent systems, agent-based modeling, emergent behavior, persistent world"
+        "@type": "SoftwareApplication",
+        "@id": "https://cymonia.pages.dev/#simulation",
+        "name": "CYMONIA",
+        "applicationCategory": "SimulationApplication",
+        "operatingSystem": "Web",
+        "isAccessibleForFree": true,
+        "url": "https://cymonia.pages.dev/",
+        "image": "https://cymonia.pages.dev/observer.jpg",
+        "license": "https://opensource.org/licenses/MIT",
+        "description": "An open-source artificial life simulation where autonomous AI agents write JavaScript to change a persistent world."
+      },
+      {
+        "@type": "SoftwareSourceCode",
+        "@id": "https://cymonia.pages.dev/#source",
+        "name": "CYMONIA",
+        "codeRepository": "https://github.com/SignalLayerLabs/CYMONIA",
+        "url": "https://github.com/SignalLayerLabs/CYMONIA",
+        "programmingLanguage": "JavaScript",
+        "license": "https://opensource.org/licenses/MIT",
+        "runtimePlatform": [
+          "Node.js",
+          "Cloudflare Workers",
+          "QuickJS"
+        ],
+        "targetProduct": {
+          "@id": "https://cymonia.pages.dev/#simulation"
+        }
       }
     ]
   }
@@ -57,6 +79,7 @@
   <link rel="preload" href="assets/action-icons/destroy.svg" as="image">
 </head>
 <body>
+  <noscript><p>Enable JavaScript to watch the simulation. You can also <a href="/field-notes/">read how a citizen built a clock</a> or <a href="https://github.com/SignalLayerLabs/CYMONIA">get CYMONIA on GitHub</a>.</p><style>#game{display:none}noscript a{color:inherit}</style></noscript>
   <main id="game" aria-label="CYMONIA Sovereign World">
     <div id="worldLoader" class="world-loader" role="status" aria-live="polite"><div class="world-loader-mark" aria-hidden="true"><i></i><i></i><i></i></div><strong>ENTERING CYMONIA</strong><span>Synchronizing the sovereign world</span></div>
     <canvas id="worldCanvas" tabindex="0" aria-label="Live CYMONIA world"></canvas>
@@ -110,6 +133,7 @@
     <section id="programmableAge" class="game-window parchment-panel age-window" hidden aria-labelledby="programmableTitle">
       <header><h2 id="programmableTitle">The Programmable Age</h2><button class="panel-close" id="programmableClose" aria-label="Close The Programmable Age">×</button></header>
       <div class="age-content">
+        <p><a href="/field-notes/" target="_blank" rel="noopener">How Citizen 67 built a clock</a> · <a href="https://github.com/SignalLayerLabs/CYMONIA" target="_blank" rel="noopener">Source on GitHub</a></p>
         <div id="programmableSummary"></div>
         <section id="programmableSource" hidden aria-label="Citizen source code">
           <h3 id="programmablePath"></h3>

@@ -63,6 +63,7 @@
 .age-window{display:flex;flex-direction:column}
 .age-window>header h2{margin:0}
 .age-content{overflow:auto;min-height:0;padding:0 12px 12px 0}
+.age-content a{color:#4b3218;text-underline-offset:.18em}
 .age-content h3{margin:1rem 0 .4rem}
 .age-content small{display:block;color:#544326}
 .age-content p{margin:.45rem 0;overflow-wrap:anywhere}
