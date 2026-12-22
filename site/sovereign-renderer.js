@@ -139,7 +139,7 @@ export class SovereignRenderer{
     for(const e of entries){
       const p=e.screen,z=this.camera.zoom,f=this.art.atlasFor(e).frames[e.frame];
       const bounds=f?spriteBounds(f,e.size*z,p.x,p.y):{x:p.x-50*z,y:p.y-100*z,width:100*z,height:120*z};
-      if(bounds.x+bounds.width<0||bounds.x>r.width||bounds.y+bounds.height<0||bounds.y>r.height)continue;
+      if(!e.faces&&(bounds.x+bounds.width<0||bounds.x>r.width||bounds.y+bounds.height<0||bounds.y>r.height))continue;
       const active=e.id&&(e.id===this.selected||e.id===this.follow),owned=Boolean(e.id&&e.id===this.ownedCitizen);
       if(active||owned){ctx.strokeStyle=owned?'#8fd7ff':'#f8df91';ctx.lineWidth=2;ctx.beginPath();ctx.ellipse(p.x,p.y,e.kind==='citizen'?11*z:e.size*.58*z,Math.min(15,e.size*.2)*z,0,0,TAU);ctx.stroke();}
       let flip=false,pose=null,context=null,vector={x:12,y:0};
@@ -150,10 +150,10 @@ export class SovereignRenderer{
         this.drawShadow(ctx,p,6*z*(pose?.shadowScale||1),2.8*z,.25);
       }
       const bob=(pose?.y||0)*z;
-      if(e.frame===-1){ctx.strokeStyle='rgba(191,233,219,.6)';ctx.lineWidth=1.5;ctx.beginPath();ctx.ellipse(p.x,p.y,15*z,7*z,0,0,TAU);ctx.stroke();}
+      if(e.frame===-1&&!e.faces){ctx.strokeStyle='rgba(191,233,219,.6)';ctx.lineWidth=1.5;ctx.beginPath();ctx.ellipse(p.x,p.y,15*z,7*z,0,0,TAU);ctx.stroke();}
       else{
         ctx.save();ctx.translate(p.x,p.y+bob);ctx.rotate(pose?.rotation||0);ctx.scale(pose?.scaleX||1,pose?.scaleY||1);
-        if(e.kind==='debris'){ctx.scale(1,.6);ctx.rotate((artHash(e.id)-.5)*.3);}
+        if(e.kind==='debris'&&!e.faces){ctx.scale(1,.6);ctx.rotate((artHash(e.id)-.5)*.3);}
         if(e.condition!=null&&Number(e.condition)<.75){
           ctx.filter=`brightness(${1-(1-clamp(Number(e.condition),0,1))*.32})`;
         }

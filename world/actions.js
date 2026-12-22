@@ -8,7 +8,8 @@ import {actionEfficiency,recordPractice,recordTravel} from './living-world.js';
 import {validatePhysicalAction} from './physical-actions.js';
 
 export function planningQuantum(world){
-  return world.actionQuantumMinutes??(world.objects?.length>=24576?30:5);
+  const densePopulation=world.objects?.length>=8192&&world.citizens?.length>=200;
+  return world.actionQuantumMinutes??(world.objects?.length>=24576||densePopulation?30:5);
 }
 
 export function startAction(world,citizen,spec,at=world.clock.worldMinute){

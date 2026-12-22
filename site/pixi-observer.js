@@ -68,10 +68,12 @@ export class PixiObserverLayer{
     this.staticEntries=sceneEntries(this.state);
     for(const e of this.staticEntries){
       const t=terrainAtPublic(this.state,e.position.x,e.position.y),p=point(e.position.x,e.position.y,t.elevation);
-      if(e.frame===-1){this.waterLayer.ellipse(p.x,p.y,15,7).stroke({width:1,color:0xbce4db,alpha:.5});continue;}
-      const sprite=this.sprite(e.frame,e.size);sprite.position.set(p.x,p.y);sprite.zIndex=p.y;
+      if(e.frame===-1&&!e.faces){this.waterLayer.ellipse(p.x,p.y,15,7).stroke({width:1,color:0xbce4db,alpha:.5});continue;}
+      const sprite=e.faces?new PIXI.Graphics():this.sprite(e.frame,e.size);
+      if(e.faces)for(const {points,color} of e.faces)sprite.poly(points).fill(color);
+      sprite.position.set(p.x,p.y);sprite.zIndex=p.y;
       if(e.condition!=null)sprite.tint=Number(e.condition)<.4?0xa69a81:Number(e.condition)<.75?0xc9bea3:0xffffff;
-      if(e.kind==='debris'){sprite.scale.y*=.6;sprite.rotation=(hashUnit(e.id)-.5)*.3;}
+      if(e.kind==='debris'&&!e.faces){sprite.scale.y*=.6;sprite.rotation=(hashUnit(e.id)-.5)*.3;}
       if(isHotObject(e)){const effect=new PIXI.Graphics();effect.position.set(p.x,p.y);effect.zIndex=p.y+.2;this.citizenLayer.addChild(effect);this.structureLayer.push(effect);this.hotObjects.push({entry:e,effect});}
       if(e.kind==='project'){const bar=new PIXI.Graphics();bar.rect(-22,6,44,3).fill(0x2b3024).rect(-22,6,44*e.progress,3).fill(0xd8bd76);bar.position.set(p.x,p.y);bar.zIndex=p.y+.1;this.structureLayer.push(bar);this.citizenLayer.addChild(bar);}
       this.citizenLayer.addChild(sprite);

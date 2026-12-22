@@ -291,7 +291,8 @@ try {
   liveWorld.citizens.push(
     {...structuredClone(liveWorld.citizens[0]),id:'human:living',kind:'HUMAN_LINKED',observerDisplayName:'GitHub <member>',position:{x:70,y:70},currentAction:null},
     {...structuredClone(liveWorld.citizens[0]),id:'human:dead',kind:'HUMAN_LINKED',observerDisplayName:'Past member',alive:false,deathWorldMinute:30,currentAction:null},
-    {...structuredClone(liveWorld.citizens[0]),id:recoveredId,kind:'SYSTEM_RECOVERY',selfName:'Legacy Name',currentAction:null}
+    {...structuredClone(liveWorld.citizens[0]),id:recoveredId,kind:'SYSTEM_RECOVERY',selfName:'Legacy Name',currentAction:null,
+      returned:{returnMinute:17,deathMinute:12,cause:'disease_or_biology',conditions:{calories:0,hydration:25,sleepPressure:100}}}
   );
   liveWorld.resourceDeposits.push({id:'water-dialogue',type:'water',quantity:2,position:{x:12,y:12}});
   liveWorld.clock.worldMinute++;
@@ -323,6 +324,7 @@ try {
 
   await page.locator('#worldCanvas').evaluate((canvas,id)=>canvas.dispatchEvent(new CustomEvent('worldselect',{detail:{id}})),recoveredId);
   assert.equal(await page.locator('#inspectorBody h2').innerText(),'01');
+  assert.match(await page.locator('#inspectorBody').innerText(),/Final calories 0/);
   assert.equal(JSON.parse(await page.evaluate(()=>window.render_game_to_text())).selectedId,recoveredId);
   await page.locator('#closeInspector').click();
 
@@ -407,12 +409,14 @@ try {
   assert.match(await page.locator('#programmableSummary').innerText(),/18\.75/);
 
   liveWorld.civilization={eventId:'lesson',worldMinute:20,recipients:2,livingRecipients:2,
+    returned:{minute:17,population:1,knownCauses:1,emptyCalories:1},
     exploration:{pursuing:1,returned:2},teaching:'A shared teaching',currentTeaching:'A shared teaching',
     statements:[{eventId:'v1',actorId:recoveredId,text:'<script>test</script>',worldMinute:22}]};
   await page.goto(`${url}/?view=civilization`,{waitUntil:'domcontentloaded'});
   await page.locator('.civilization-record').waitFor();
   assert.equal(await page.locator('#historyCategory').inputValue(),'civilization');
   assert.match(await page.locator('#historyTimeline').innerText(),/A shared teaching/);
+  assert.match(await page.locator('#historyTimeline').innerText(),/The return/);
   assert.match(await page.locator('#historyTimeline').innerText(),/1 with a destination · 2 with a recorded arrival/);
   assert.match(await page.locator('#historyTimeline .dialogue-line').innerText(),/<script>test/);
   assert.equal(await page.locator('#historyTimeline script').count(),0);

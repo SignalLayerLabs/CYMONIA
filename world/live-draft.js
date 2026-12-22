@@ -56,6 +56,22 @@ export function withWorld(input,develop){
   // Non-enumerable conveniences stay out of JSON copies and edit records.
   if(!Object.hasOwn(local,'minute'))Object.defineProperty(local,'minute',{value:input.frame.to,writable:true,configurable:true});
   if(!Object.hasOwn(local,'log'))Object.defineProperty(local,'log',{value:log,writable:true,configurable:true});
+  // Standard records enter normal physics and perception. The resident
+  // owns the data and may replace the defaults or bypass these helpers.
+  function place(name,collection,defaults){
+    if(Object.hasOwn(local,name))return;
+    const value=(spec={})=>{
+      const actor=world.citizens[index],list=world[collection],i=list.length;
+      const id=[name,actor.id,input.frame.to,input.revision,i].join(':');
+      list.push({id,condition:1,position:{...actor.position},...defaults,...spec,
+        provenance:{type:'RESIDENT_CODE',actorId:actor.id,minute:input.frame.to}});
+      return list[i];
+    };
+    Object.defineProperty(local,name,{value,writable:true,configurable:true});
+  }
+  place('build','buildings',{kind:'structure',massKg:1,materials:{},footprintRadius:2,
+    protection:{thermal:0,precipitation:0}});
+  place('make','objects',{kind:'artifact',quantity:1,material:'composite',massPerUnitKg:1,holderId:null});
   const result=develop({...input,world,self:world.citizens[index],console:{log,info:log,warn:log,error:log}});
 
   if(result?.edits!==undefined&&!Array.isArray(result.edits))throw new Error('Expected an array of edits');
