@@ -1,0 +1,45 @@
+{
+  "id": "singularity-1",
+  "baseline": "4269602fc062390e43b5c72f283a3cc5e3a6e9f8",
+  "seeds": [
+    1701,
+    1702,
+    1703,
+    1704,
+    1705,
+    1706,
+    1707,
+    1708
+  ],
+  "residents": 4,
+  "rounds": 36,
+  "minutes": 12,
+  "checkpointEvery": 12,
+  "holdout": 24,
+  "conditions": {
+    "A": "Existing CYMONIA",
+    "B": "Episodic recall",
+    "C": "Adaptive learner",
+    "D": "Adaptive + transmission",
+    "E": "Transmission + synthesis",
+    "F": "Synthesis + representation search"
+  },
+  "primary": "C minus B final mean absolute error on held-out material responses",
+  "secondary": [
+    "D minus C",
+    "E minus D",
+    "F minus E"
+  ],
+  "alpha": 0.05,
+  "minimumEffect": 0.01,
+  "discoveryMAE": 0.08,
+  "limits": {
+    "measurementsPerRound": 1,
+    "communicationAttemptsPerRound": 1,
+    "proposalsPerRound": 1,
+    "guestBatchesPerRound": 1,
+    "externalInferenceCalls": 0
+  },
+  "stopping": "36 rounds for every seed and condition. Keep failures. Do not select or replace seeds.",
+  "recursion": "No singularity decision from this pilot. Require replicated accelerating held-out gains in at least three successive independent generational comparisons with matched budgets, population and external models, followed by independent replication."
+}

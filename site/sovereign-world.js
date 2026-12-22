@@ -400,6 +400,8 @@ function renderCivilization(query){
   timeline.innerHTML=`<section class="civilization-record">
     <span class="eyebrow">SHARED TEACHING · ${esc(dateLabel(archive.worldMinute))}</span>
     <h3>Life in CYMONIA</h3>
+    ${archive.development?`<p>Personal action forecasts · ${Number(archive.development.residents)} residents · ${Number(archive.development.observedActions)} outcomes recorded</p>
+      <small>Activity in this world. Controlled experiments are kept separately in the <a href="./observatory.html">Research Observatory</a>.</small>`:''}
     ${archive.returned?`<h4>The return · ${esc(dateLabel(archive.returned.minute))}</h4>
       <p>${Number(archive.returned.population)} residents were brought back to life. ${Number(archive.returned.knownCauses)} had a recorded cause of death. ${Number(archive.returned.emptyCalories)} had no calories left.</p>
       <small>Select a resident for their individual record. Final conditions alone cannot establish cause.</small>`:''}

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>CYMONIA Observatory · Project Singularity</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="observatory.css">
+  <script type="module" src="observatory.js"></script>
+</head>
+<body>
+  <header><a href="/">← CYMONIA</a><span>Research Observatory</span><a href="https://github.com/SignalLayerLabs/CYMONIA/tree/main/research">Protocol</a></header>
+  <main>
+    <p class="eyebrow">PROJECT SINGULARITY &nbsp; / &nbsp; PILOT 01</p>
+    <h1>Can a mind improve<br>its own methods?</h1>
+    <p class="intro">Four residents per world investigated an unfamiliar material. Compare their predictions on unseen settings, then inspect the observations and code behind each result.</p>
+    <p class="note">Archived experiment · Read only · No live population or language model calls</p>
+    <p id="status" role="status">Reading experiment archive…</p>
+    <div id="archive" hidden>
+      <section>
+        <p class="eyebrow">01 &nbsp; / &nbsp; MEASURED</p>
+        <h2>Six conditions, eight matched seeds</h2>
+        <p id="finding"></p>
+        <div class="columns">
+          <div class="panel">
+            <h3>Prediction error by round</h3>
+            <p class="caption">Mean absolute error across seeds. Lower is better.</p>
+            <div id="chart"></div>
+            <div id="legend"></div>
+          </div>
+          <div class="panel">
+            <h3>Final performance</h3>
+            <p class="caption">Predict the response and choose a setting for a target response.</p>
+            <div class="scroll"><table id="comparison"><thead><tr><th>Condition</th><th>Prediction</th><th>Control</th></tr></thead><tbody></tbody></table></div>
+          </div>
+        </div>
+        <h3>Paired comparisons</h3>
+        <div class="scroll"><table id="effects"><thead><tr><th>Study</th><th>Contrast</th><th>Difference</th><th>95% interval</th><th>Exact p</th></tr></thead><tbody></tbody></table></div>
+        <p class="caption">A negative difference favors the first group. Intervals use 5,000 paired seed resamples. Sign-flip tests assume exchangeability. The three secondary pilot contrasts are exploratory.</p>
+        <p id="followup"></p>
+        <p class="note">Interpretation · The trials measure one response family under controlled exposure. They cannot establish consciousness or sustained recursive improvement.</p>
+      </section>
+      <section>
+        <p class="eyebrow">02 &nbsp; / &nbsp; INDIVIDUAL RECORD</p>
+        <h2>Trace a decision</h2>
+        <div class="controls">
+          <label>Seed<select id="seed"></select></label>
+          <label>Condition<select id="arm"></select></label>
+          <label>Resident<select id="resident"></select></label>
+        </div>
+        <div id="case">
+          <div class="columns">
+            <div class="panel"><h3>Held-out error</h3><div id="curve"></div><p id="individual" class="caption"></p></div>
+            <div class="panel"><h3>Model state</h3><p class="caption">Computed variables. Affective values are internal signals, with no inference about subjective experience.</p><div id="mind"></div></div>
+          </div>
+          <h3>Research methods and ancestry</h3>
+          <p class="caption">Local selection uses personal evidence. The external audit compares error on unseen inputs. Positive gains indicate lower error. Source is displayed as text.</p>
+          <div id="trials"></div>
+          <h3>Direct observations</h3>
+          <div class="scroll history"><table id="history"><thead><tr><th>Round</th><th>Minute</th><th>Setting</th><th>Expected</th><th>Observed</th><th>Absolute error</th><th>Program</th></tr></thead><tbody></tbody></table></div>
+          <h3>Transmission and personal history</h3>
+          <p id="social"></p>
+          <div class="columns">
+            <div class="panel"><h3>Addressed reports</h3><div id="network"></div></div>
+            <div class="panel"><h3>Recorded contacts</h3><div id="relationships"></div></div>
+          </div>
+          <details><summary>Inspect memories, testimony, skills and action beliefs</summary><pre id="inspect"></pre></details>
+          <p id="evidence"></p>
+        </div>
+      </section>
+    </div>
+  </main>
+</body></html>

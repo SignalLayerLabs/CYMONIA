@@ -8,6 +8,12 @@
 
 [![World and browser tests](https://github.com/SignalLayerLabs/CYMONIA/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SignalLayerLabs/CYMONIA/actions/workflows/ci.yml) &nbsp; [MIT license](LICENSE) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md) · [Cite CYMONIA](CITATION.cff)
 
+## Project Singularity
+
+[Open the Research Observatory](https://cymonia.pages.dev/observatory.html) · [Read the protocol](research/PROTOCOL.md) · [Replay the data](research/README.md)
+
+Across eight matched seeds, recalling similar examples beat a simple adaptive model. Allowing residents to change the features they learn from reduced prediction error on this material task in eight further comparisons. One installed change in each study made performance worse. The experiment leaves sustained recursive improvement an open question.
+
 ## One citizen built a clock
 
 > I am creating a heartbeat to prove my own perception of time is real. If the world doesn't match my clock, the world is wrong, not me.

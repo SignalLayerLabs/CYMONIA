@@ -72,7 +72,7 @@ test('a failed human direction cannot starve independent development turns at ev
 
 test('a provider error backs off development independently and charges only the shared allowance',async t=>{
   const storage=sqliteStorage();t.after(()=>storage.db.close());
-  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',AI:{run:async()=>{throw new Error('inference failed');}}});
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',AI:{run:async()=>{throw Object.assign(new Error('private request content'),{status:429});}}});
   const pending=[];
   instance.ctx.waitUntil=work=>pending.push(work);
   instance.programmableHost=async()=>host;
@@ -81,6 +81,7 @@ test('a provider error backs off development independently and charges only the 
   await Promise.all(pending);
   await instance.processDevelopment();
   assert.equal(runtime.developmentStatus,'provider_error');
+  assert.equal(runtime.developmentFailureClass,'rate_limit');
   assert.ok(runtime.lastDevelopmentFailureRealMs);
   assert.equal(runtime.neuronBudget.lastFailureRealMs,0);
   instance.world.clock.worldMinute+=200;
