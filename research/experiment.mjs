@@ -16,7 +16,7 @@ const sample=(n,seed)=>{
 
 // The law and scoring probes are host-side. Neither enters the guest module
 // graph or the agent's input. Each seed has one matched physical apparatus.
-function law(seed){
+export function law(seed){
   const [a,b,c,d,e,f]=sample(6,'law/'+seed);
   return x=>.5+.04*a+.19*b*x+.17*c*x*x+.11*d*x*x*x+.07*e*Math.sin((3+f)*x);
 }

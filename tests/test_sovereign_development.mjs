@@ -46,3 +46,20 @@ test('retrieval marks uncertain reconstructions and cannot rewrite the original 
   assert.notEqual(remote.estimate,recent.estimate);
   assert.deepEqual(c.cognition.development,original);
 });
+
+test('live migration happens on the worker tick, preserves individual state, and exposes only aggregate activity',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const env={CIVILIZATION_AWARENESS:'true',ADAPTIVE_COGNITION:'true'};
+  const {instance}=await wake(storage,env);
+  const w=instance.world;
+  await instance.tick();
+  const a=w.citizens[0],d=a.cognition.development;
+  assert.equal(d.identity,a.id);
+  assert.notEqual(d,w.citizens[1].cognition.development);
+  await instance.tick();
+  assert.equal(a.cognition.development,d);
+  const summary=publicWorld(w).civilization.development;
+  assert.equal(summary.residents,100);
+  assert.equal(summary.observedActions,w.citizens.reduce((n,c)=>n+c.cognition.development.experience,0));
+  assert.deepEqual(Object.keys(summary).sort(),['observedActions','residents']);
+});

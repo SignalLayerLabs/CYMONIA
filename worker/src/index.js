@@ -176,6 +176,20 @@ function committedCausalReader(world){
     })),
   });
 }
+// Classify a failed external inference without disclosing any provider
+// response, prompt, account identifiers or personal data in telemetry.
+function failureClass(error){
+  const status=Number(error?.status??error?.statusCode);
+  const message=String(error?.message??'').slice(0,512);
+  if(/daily limit|quota|neurons exhausted|allocation exceeded/i.test(message))return 'quota';
+  if(status===429||/rate limit|too many requests/i.test(message))return 'rate_limit';
+  if(status===401||status===403)return 'binding_access';
+  if(/context length|too many tokens|prompt too long/i.test(message))return 'context_size';
+  if(status===400||status===422)return 'parameters';
+  if(status>=500&&status<600||/unavailable|overloaded/i.test(message))return 'unavailable';
+  return 'unclassified';
+}
+
 function jsonOptions(model){
   return model===MODEL?{response_format:{type:'json_object'},chat_template_kwargs:{enable_thinking:false}}:{};
 }
@@ -1496,7 +1510,11 @@ export class SovereignWorld {
       this.developmentInference=null;
       try{
         const {answer,error}=inFlight.outcome;
-        if(error)throw error;
+        delete runtime.developmentFailureClass;
+        if(error){
+          runtime.developmentFailureClass=failureClass(error);
+          throw error;
+        }
         if(inFlight.day===budget.day){
           const before=budget.usedNeurons;
           reconcilePrepaidNeurons(budget,inFlight.prepaid,answer,inFlight.model,inFlight.rates);
@@ -1754,6 +1772,7 @@ export class SovereignWorld {
           enabled:this.env?.PROGRAMMABLE_AGE==='true',
           requested_at_minute:runtime.lastDevelopmentWorldMinute??null,
           issue:runtime.developmentIssue,
+          ...(runtime.developmentStatus==='provider_error'?{failure_class:runtime.developmentFailureClass}:{}),
           status:runtime.developmentStatus==='requested'&&!this.developmentInference?'interrupted':runtime.developmentStatus??null,
         },
         ai_budget:{
