@@ -13,8 +13,8 @@ export function collectFirstScene(view){
     for(const entry of records){
       if(!overflow){
         if(key==='citizens'){
-          const {id,kind,selfName,observerDisplayName,alive,position,body,currentAction,lifeSince,birthWorldMinute,deathWorldMinute}=entry;
-          citizens.push({id,kind,selfName,observerDisplayName,alive,position,body,currentAction,lifeSince,birthWorldMinute,deathWorldMinute});
+          const {id,kind,selfName,observerDisplayName,alive,position,body,currentAction,lifeSince,returned,birthWorldMinute,deathWorldMinute}=entry;
+          citizens.push({id,kind,selfName,observerDisplayName,alive,position,body,currentAction,lifeSince,returned,birthWorldMinute,deathWorldMinute});
           held.set(id,0);
           const op=currentAction?.physicalOperation;
           for(const ref of [currentAction?.targetId,op?.targetId,op?.toolId,op?.sourceId])if(ref)targets.add(ref);
@@ -23,8 +23,9 @@ export function collectFirstScene(view){
           const count=held.get(entry.holderId);
           if(!entry.holderId||entry.kind==='temporary_shelter'||targets.has(entry.id)||count<2){
             if(count!==undefined)held.set(entry.holderId,count+1);
-            const {id,kind,position,holderId,material,quantity,massPerUnitKg,condition,temperatureC,burning}=entry;
-            objects.push({id,kind,position,holderId,material,quantity,massPerUnitKg,condition,temperatureC,burning});
+            const {id,kind,position,holderId,material,quantity,massPerUnitKg,condition,temperatureC,burning,faces}=entry;
+            objects.push({id,kind,position,holderId,material,quantity,massPerUnitKg,condition,temperatureC,burning,faces,
+              ...(entry.provenance?.type==='RESIDENT_CODE'?{provenance:entry.provenance}:{})});
           }
         }else buildings.push(entry);
         // Beyond the temporary projection budget serve the full checkpoint.

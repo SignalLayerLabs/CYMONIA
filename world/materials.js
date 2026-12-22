@@ -15,6 +15,10 @@ export const MATERIAL_PROPERTIES=Object.freeze({
   composite:{density:1,friction:.55,hardness:.4,toughness:.45,structuralIntegrity:180,combustible:false,thermalResistance:.5,waterResistance:.68,precipitationResistance:.68}
 });
 export function objectMass(o){return Math.max(0,Number(o.quantity)||0)*Math.max(0,Number(o.massPerUnitKg)||1);}
+export function availableRation(o,actorId,type,kg){
+  return o.holderId===actorId&&o.material===type&&o.condition>0&&!o.burning&&!o.reservedProjectId&&
+    (o.kind==='gathered_material'||o.kind==='resource_bundle')&&objectMass(o)>=kg;
+}
 export function totalTrackedMass(world){
   const objectKg=world.objects.reduce((s,o)=>s+objectMass(o),0),depositKg=world.resourceDeposits.reduce((s,d)=>s+Math.max(0,Number(d.quantity)||0),0),reserveKg=Math.max(0,Number(world.reserves?.observerEmbodimentKg)||0),citizenKg=world.citizens.filter(c=>c.alive).reduce((s,c)=>s+Math.max(0,Number(c.body?.massKg)||0),0),buildingKg=(world.buildings||[]).reduce((s,b)=>s+Math.max(0,Number(b.massKg)||0),0),naturalKg=Object.values(world.environment?.naturalReservoirs||{}).reduce((s,v)=>s+Math.max(0,Number(v)||0),0),metabolicKg=Math.max(0,Number(world.environment?.metabolicMatterKg)||0);
   return objectKg+depositKg+reserveKg+citizenKg+buildingKg+naturalKg+metabolicKg;

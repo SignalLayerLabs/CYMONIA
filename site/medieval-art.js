@@ -32,8 +32,36 @@ export function citizenSprite(c){
   return {atlas:`citizen:${citizenFrame(c)-12}`,frame:Math.max(0,CITIZEN_SPRITE_STATES.indexOf(state)),sleep:false};
 }
 
+// Resident geometry is data only. Project once per scene and share the
+// exact polygons between both renderers and pointer selection.
+export function projectFaces(faces){
+  if(!Array.isArray(faces))return;
+  const output=[];
+  for(const face of faces.slice(0,128)){
+    if(typeof face?.color!=='string'||!/^#[0-9a-f]{6}$/i.test(face.color)||
+      !Array.isArray(face.points)||face.points.length<3||face.points.length>128)continue;
+    const points=[];
+    for(const point of face.points){
+      if(!Array.isArray(point)||point.length!==3||!point.every(n=>Number.isFinite(n)&&Math.abs(n)<=100))break;
+      const [x,y,z]=point;
+      points.push((x-y)*ISO_X,(x+y)*ISO_Y-z*ISO_X);
+    }
+    if(points.length===face.points.length*2)output.push({color:face.color,points});
+  }
+  return output.length?output:undefined;
+}
+
+function containsPoint(points,x,y){
+  let inside=false;
+  for(let i=0,j=points.length-2;i<points.length;j=i,i+=2){
+    const ax=points[i],ay=points[i+1],bx=points[j],by=points[j+1];
+    if((ay>y)!==(by>y)&&x<ax+(bx-ax)*(y-ay)/(by-ay))inside=!inside;
+  }
+  return inside;
+}
+
 export function staticSceneKey(w){
-  return JSON.stringify([w?.worldId,w?.seed,(w?.resourceDeposits||[]).map(d=>[d.id,d.quantity>0,d.position,d.type]),(w?.objects||[]).filter(o=>o.quantity>0&&(!o.holderId||o.kind==='temporary_shelter')).map(o=>[o.id,o.quantity,o.condition,o.position,o.holderId,o.kind,o.material,o.temperatureC??o.temperature,o.burning,o.massKg,o.massPerUnitKg]),(w?.projects||[]).map(p=>[p.id,p.status,p.site,p.workDoneMinutes,p.workRequiredMinutes]),(w?.buildings||[]).map(b=>[b.id,b.position,b.condition,b.massKg,b.designId])]);
+  return JSON.stringify([w?.worldId,w?.seed,(w?.resourceDeposits||[]).map(d=>[d.id,d.quantity>0,d.position,d.type]),(w?.objects||[]).filter(o=>o.quantity>0&&(!o.holderId||o.kind==='temporary_shelter')).map(o=>[o.id,o.quantity,o.condition,o.position,o.holderId,o.kind,o.material,o.temperatureC??o.temperature,o.burning,o.massKg,o.massPerUnitKg,o.faces]),(w?.projects||[]).map(p=>[p.id,p.status,p.site,p.workDoneMinutes,p.workRequiredMinutes]),(w?.buildings||[]).map(b=>[b.id,b.position,b.condition,b.massKg,b.designId,b.faces])]);
 }
 export function sceneEntries(w,{decorations=true}={}){
   const entries=[],seed=seedOfWorld(w);
@@ -56,15 +84,15 @@ export function sceneEntries(w,{decorations=true}={}){
   }
   for(const d of w.resourceDeposits||[])if(d.quantity>0){const frames={timber:0,food:8,stone:3,ore:10,clay:11,water:-1};add('resource',d.id,d.position,frames[d.type]??3,d.type==='timber'?85:d.type==='water'?30:52);}
   for(const o of w.objects||[])if(o.quantity>0&&!o.holderId){
-    if(o.kind==='temporary_shelter'&&o.condition!==0)add('shelter',o.id,o.position,4,54,{condition:o.condition});
+    if(o.kind==='temporary_shelter'&&o.condition!==0)add('shelter',o.id,o.position,4,54,{faces:projectFaces(o.faces),condition:o.condition});
     else if(o.kind!=='temporary_shelter'){
       const debris=/debris|fragment|salvage/.test(o.kind||''),frames={timber:9,wood:9,stone:3,ore:10,clay:11,food:8,water:-1};
       const mass=Math.max(.01,Number(o.massKg)||Number(o.massPerUnitKg)*Number(o.quantity)||1);
-      add(debris?'debris':'object',o.id,o.position,frames[o.material]??3,clamp(7+Math.sqrt(mass)*3,8,debris?23:35),{condition:o.condition??1,material:o.material,temperatureC:o.temperatureC??o.temperature,burning:Boolean(o.burning)});
+      add(debris?'debris':'object',o.id,o.position,frames[o.material]??3,clamp(7+Math.sqrt(mass)*3,8,debris?23:35),{faces:projectFaces(o.faces),condition:o.condition??1,material:o.material,temperatureC:o.temperatureC??o.temperature,burning:Boolean(o.burning)});
     }
   }
   for(const p of w.projects||[])if(p.status==='construction'){const progress=clamp(p.workDoneMinutes/Math.max(1,p.workRequiredMinutes),0,1),phase=p.phase||(progress<.08?'site':progress<.25?'foundation':progress<.55?'frame':progress<.8?'roof':'enclosed'),size=phase==='site'?42:phase==='foundation'?55:phase==='frame'?70:phase==='roof'?82:90;add('project',p.id,p.site,7,size,{progress,phase});}
-  for(const b of w.buildings||[])if(b.massKg>0&&b.condition>0)add('building',b.id,b.position,/hall|communal|large/i.test(b.designId||'')?6:5,108,{condition:b.condition});
+  for(const b of w.buildings||[])if(b.massKg>0&&b.condition>0)add('building',b.id,b.position,/hall|communal|large/i.test(b.designId||'')?6:5,108,{faces:projectFaces(b.faces),condition:b.condition});
   return entries.sort((a,b)=>(a.position.x+a.position.y)-(b.position.x+b.position.y));
 }
 
@@ -163,6 +191,7 @@ export class MedievalArt{
   hitRecord(e,p,zoom,flip=false,{anchorY=e.anchorY??.94,scaleY=1,rotation=0}={}){
     const width=e.size*zoom,f=this.atlasFor(e).frames[e.frame];
     const hit={id:e.id,kind:e.kind,atlas:e.atlas,frame:e.frame,sleep:Boolean(e.sleep),flip,x:p.x,y:p.y,r:width*.5};
+    if(e.faces)return {...hit,faces:e.faces,zoom};
     if(!f)return hit;
     const height=width*f.h/f.w*scaleY,c=Math.cos(rotation),s=Math.sin(rotation);
     const corners=[[-width/2,-height*anchorY],[width/2,-height*anchorY],[-width/2,height*(1-anchorY)],[width/2,height*(1-anchorY)]].map(([x,y])=>({x:p.x+x*c-y*s,y:p.y+x*s+y*c}));
@@ -170,6 +199,7 @@ export class MedievalArt{
     return {...hit,width,height,anchorY,rotation,bounds:{x,y,width:Math.max(...xs)-x,height:Math.max(...ys)-y}};
   }
   hitTest(hit,x,y){
+    if(hit.faces)return hit.faces.some(f=>containsPoint(f.points,(x-hit.x)/hit.zoom,(y-hit.y)/hit.zoom));
     if(!hit.bounds)return Math.hypot(x-hit.x,y-hit.y)<=hit.r;
     const dx=x-hit.x,dy=y-hit.y,c=Math.cos(hit.rotation),s=Math.sin(hit.rotation);
     const u=(dx*c+dy*s)/hit.width+.5,v=(-dx*s+dy*c)/hit.height+hit.anchorY;
@@ -186,7 +216,17 @@ export class MedievalArt{
   }
   drawSprite(ctx,frame,x,y,size,flip=false){return this.drawFromAtlas(ctx,this.atlas,this.frames,frame,x,y,size,flip);}
   drawSleepSprite(ctx,frame,x,y,size,flip=false){return this.drawFromAtlas(ctx,this.sleepAtlas,this.sleepFrames,frame,x,y,size,flip);}
-  drawEntry(ctx,e,x,y,zoom=1,flip=false){const {image,frames}=this.atlasFor(e);return this.drawFromAtlas(ctx,image,frames,e.frame,x,y,e.size*zoom,flip,e.anchorY??.94);}
+  drawEntry(ctx,e,x,y,zoom=1,flip=false){
+    if(e.faces){
+      for(const {color,points} of e.faces){
+        ctx.beginPath();
+        ctx.moveTo(x+points[0]*zoom,y+points[1]*zoom);
+        for(let i=2;i<points.length;i+=2)ctx.lineTo(x+points[i]*zoom,y+points[i+1]*zoom);
+        ctx.closePath();ctx.fillStyle=color;ctx.fill();
+      }
+      return true;
+    }
+    const {image,frames}=this.atlasFor(e);return this.drawFromAtlas(ctx,image,frames,e.frame,x,y,e.size*zoom,flip,e.anchorY??.94);}
   groundFor(w){
     const key=`${seedOfWorld(w)}|${this.revision}`;if(this.ground&&this.groundKey===key)return this.ground;
     // A continuous top-down material map is projected once, not thousands of tile objects per frame.

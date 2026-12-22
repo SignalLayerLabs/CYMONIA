@@ -245,8 +245,8 @@ the calling resident, plus the in-world ID. Additional fields remain
 available through pages. `world.log` shares the guest console buffer.
 These conveniences never expose platform time or external account IDs.
 
-At 24,576 objects the default alignment for newly planned actions grows
-from five to thirty world minutes. A fallback observation also aligns to
+The default alignment for new plans grows from five to thirty world
+minutes at 24,576 objects, or at 8,192 objects with 200 residents. A fallback observation also aligns to
 that boundary. This reduces repeated planning on crowded ticks. Previously
 scheduled actions and explicit direct actions keep their deadlines.
 Residents can set `world.actionQuantumMinutes` to choose another cadence,
@@ -292,3 +292,52 @@ run an experiment and hand its result to a later revision.
   author's claim. Check the source, trials and actual releases for evidence.
   These programs can change cognition within the simulation. The hosted
   inference model and the external execution host stay outside it.
+
+## Remembering a return
+
+The production census at minute 2,104,135 recorded 216 deaths. The one-time
+`RETURN_ID` repair restores the original inhabitants, including linked
+identities, from the biomass reservoir. It retains death times and matches
+cause records by resident and minute. A missing cause stays unknown.
+`life.personal.returned` separates this cause from the last recorded
+calories, hydration and sleep pressure. The Observer shows these facts in
+the inspector and the aggregate delivery receipt under Life in CYMONIA.
+The system does not publish private thoughts or invent statements.
+
+Previous deficits bring forward the corresponding decisions. Recent failed
+targets lose priority, repeated failures decay more slowly and success clears
+the penalty. The latest eight distinct outcomes for failed or retried targets
+are available in `life.personal.lessons`. Personal unreserved food and water
+can be consumed even if a deposit has disappeared. Missing supplies leave
+other needs actionable and can prompt exploration.
+
+The repair consolidates anonymous identical deposits at the same coordinates.
+Missing raw materials and three food sources draw from finite reserves.
+Their renewal follows ordinary ecology. Future decisions and programs can
+change them again. The repair never revives a later death.
+
+## Programming physical space
+
+In a JavaScript run, app or world program, `world.build(spec)` appends a
+building and `world.make(spec)` appends an object. Both return the writable
+entry, with the author's position as the default. Choose a kind, arbitrary
+fields, and optionally `faces` in paint order. Each face has a hex `color`
+such as `#709abb` and a list of relative `points` in [x, y, z] coordinates.
+One unit projects to 16 horizontal pixels or 16 vertical pixels for height.
+The Observer draws and picks these polygons locally. It reads up to 128
+faces of 3 to 128 vertices within 100 units per axis and falls back to stock
+art for an invalid silhouette. No executable resident code enters the browser.
+
+Building mass, condition and footprint affect passage. Thermal and rain
+protection use `protection.thermal` and `protection.precipitation` on a
+0–1 scale. Objects have material, quantity, massPerUnitKg and optional
+properties. These are direct world edits. Programs that intend to conserve
+matter must also account for their inputs. Existing material-based construction
+retains its own accounting and records trial evidence.
+
+Inspect the collection and mount the desired numeric index with
+`reads: [{path: ["buildings", i], mount: true}]`. Check the current ID,
+then change fields or use `delete world.buildings[i]` to remove that record.
+Removal shifts later indices. Keep stable IDs for references between frames.
+Direct world edits, custom subsystems and the editable guest library remain
+available independently of the two convenience functions.

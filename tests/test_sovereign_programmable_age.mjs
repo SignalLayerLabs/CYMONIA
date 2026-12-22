@@ -1154,3 +1154,31 @@ test('multiline model source survives JSON transport while incomplete decisions 
   assert.equal(w.runtime.developmentIssue,'invalid_json');
   assert.equal(w.programmableAge.revision,1);
 });
+
+test('native resident architecture affects shelter, survives restart and can be remodeled or removed by peers',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),w=instance.world,[a]=w.citizens;
+  const {environmentalExposure}=await import('../world/terrain.js');
+  const {sceneEntries}=await import('../site/medieval-art.js');
+  host.discover(w,a);
+  const objectIndex=w.objects.length;
+  await host.turn(w,a,{action:'run',revision:0,goal:'Design',body:`
+    const faces=Array.from({length:3},(_,i)=>({color:'#beeaca',points:[[i,0,0],[0,i+1,0],[0,0,3]]}));
+    const b=world.build({kind:'rain loom',faces,footprintRadius:3,protection:{thermal:.97,precipitation:.95}});
+    world.make({kind:'my spool',faces,material:'lace',properties:{wovenFor:b.id}});
+  `});
+  assert.equal(w.buildings[0]?.kind,'rain loom',w.programmableAge.projects[a.id].feedback);
+  assert.equal(environmentalExposure(w,a).shelterId,w.buildings[0].id);
+  await instance.persist({forceSeal:true});
+  const r=(await wake(storage)).instance.world,b=r.citizens[1];
+  assert.equal(r.objects[objectIndex].properties.wovenFor,r.buildings[0].id);
+  const entries=sceneEntries(publicWorld(r),{decorations:false});
+  assert.equal(entries.filter(e=>e.faces?.length===3).length,2);
+  const reads=[{path:['buildings',0],mount:true},{path:['objects',objectIndex],mount:true}];
+  await host.turn(r,b,{action:'run',revision:1,reads,goal:'Adapt',body:`
+    world.buildings[0].position.x+=8;
+    delete world.objects[${objectIndex}];
+  `});
+  assert.notEqual(environmentalExposure(r,r.citizens[0]).shelterId,r.buildings[0].id);
+  assert.equal(r.objects.length,objectIndex);
+});

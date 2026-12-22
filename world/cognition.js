@@ -1,4 +1,4 @@
-import {lifeContext} from './civilization.js';
+import {lifeContext,recentFailure} from './civilization.js';
 import {holderCandidates,temporaryShelters} from './decision-objects.js';
 import {recentKnowledge} from './knowledge-storage.js';
 import {validateProposalKnowledge,knows,knowsEntity} from './epistemics.js';
@@ -6,9 +6,9 @@ import {ACTION_TYPES,SAFE_REFLEX_ACTIONS} from './constants.js';
 import {startAction,activeAction,interruptAction} from './actions.js';
 import {stableId} from './rng.js';
 import {observeObject,resourceConceptId,structureConceptId,sensoryEvidence} from './perception.js';
-import {objectMass} from './materials.js';
+import {objectMass,availableRation} from './materials.js';
 import {adoptBelief} from './beliefs.js';
-import {chooseAffordance,constructionOpportunity} from './affordances.js';
+import {chooseAffordance,constructionOpportunity,explorationTarget} from './affordances.js';
 import {bindProgramInstruction,recordProgramRun,programSummary,programForCitizen,validateWorkshop,workshopOpportunity,workshopResources} from './programming.js';
 import {nearestDryLandPoint,isSleepUnsafeTerrainKind,terrainAt} from './terrain.js';
 import {validatePhysicalAction,cleanPhysicalPayload} from './physical-actions.js';
@@ -148,9 +148,84 @@ export function continuePlan(world,citizen,completedAction,at,outcome){
   startAction(world,citizen,{...action,planId:plan.id,durationMinutes:action.durationMinutes||10},at);
   return true;
 }
-export function survivalFallback(world,citizen){if(!citizen.alive||citizen.currentActionId)return null;const b=citizen.body,ambient=Number(world.environment?.temperatureC??18);if(ambient<5||ambient>36){const structures=[...(world.buildings||[]),...temporaryShelters(world)].filter(x=>knowsEntity(citizen,x.id)).sort((a,b)=>dist(citizen.position,a.position)-dist(citizen.position,b.position));const s=structures[0];if(s&&dist(citizen.position,s.position)>1)return {source:'reflex',concepts:[],actions:[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(dist(citizen.position,s.position)*2)),targetId:s.id,targetPosition:s.position,purpose:'survival',concepts:[]},{type:'REST',durationMinutes:30,purpose:'survival'}]};}const infant=b.ageMinutes<2*525600;if(infant&&(b.hydration<55||b.calories<55||b.sleepPressure>75)){const caregiver=Object.keys(citizen.relationships||{})[0]||citizen.knownEntityIds.find(id=>id!==citizen.id);return caregiver?{source:'reflex',concepts:[],actions:[{type:'COMMUNICATE',durationMinutes:2,targetId:caregiver,purpose:'survival',payload:{primitiveSignal:'need'}},{type:'REST',durationMinutes:8,purpose:'survival'}]}:{source:'reflex',concepts:[],actions:[{type:'REST',durationMinutes:8,purpose:'survival'}]};}if(!infant&&b.hydration<15)return nearestKnownResourcePlan(world,citizen,'water','DRINK');if(!infant&&b.calories<10)return nearestKnownResourcePlan(world,citizen,'food','EAT');if(b.sleepPressure>85){const shelters=[...(world.buildings||[]),...temporaryShelters(world)].filter(x=>x.position&&knowsEntity(citizen,x.id)).sort((a,b)=>dist(citizen.position,a.position)-dist(citizen.position,b.position));const shelter=shelters[0];if(shelter&&dist(citizen.position,shelter.position)>1)return {source:'reflex',concepts:[],actions:[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(dist(citizen.position,shelter.position)*2)),targetId:shelter.id,targetPosition:shelter.position,purpose:'survival',concepts:[]},{type:'SLEEP',durationMinutes:240,purpose:'survival'}]};if(isSleepUnsafeTerrainKind(terrainAt(world,citizen.position.x,citizen.position.y).kind)){const dry=nearestDryLandPoint(world,citizen.position,10,{sleepSafe:true});if(dist(citizen.position,dry)>.1)return {source:'reflex',concepts:[],actions:[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(dist(citizen.position,dry)*2)),targetPosition:dry,purpose:'survival',concepts:[]},{type:'SLEEP',durationMinutes:240,purpose:'survival'}]};}return {source:'reflex',concepts:[],actions:[{type:'SLEEP',durationMinutes:240,purpose:'survival'}]};}if(b.hydration<35)return nearestKnownResourcePlan(world,citizen,'water','DRINK');if(b.calories<30)return nearestKnownResourcePlan(world,citizen,'food','EAT');return null;}
-function nearestKnownResourcePlan(world,citizen,type,terminal){const ds=world.resourceDeposits.filter(d=>d.type===type&&d.quantity>=(type==='water'?.7:.3)&&knows(citizen,resourceConceptId(d))).sort((a,b)=>dist(citizen.position,a.position)-dist(citizen.position,b.position));const d=ds[0];if(!d)return {source:'reflex',concepts:[],actions:[{type:'OBSERVE',durationMinutes:10,purpose:'orientation'}]};const distance=dist(citizen.position,d.position),concept=resourceConceptId(d);return {source:'reflex',concepts:[concept],actions:distance>1?[{type:'MOVE',durationMinutes:Math.max(2,Math.ceil(distance*2)),targetPosition:d.position,targetId:d.id,purpose:'biological_need',concepts:[concept]},{type:terminal,durationMinutes:5,targetId:d.id,purpose:'biological_need',concepts:[concept]}]:[{type:terminal,durationMinutes:5,targetId:d.id,purpose:'biological_need',concepts:[concept]}]};}
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
+
+function refuge(world,citizen,sleep){
+  const shelters=[...(world.buildings||[]),...temporaryShelters(world)];
+  let nearest=null,distance=Infinity;
+  for(const s of shelters){
+    if(!s.position||s.condition===0||!knowsEntity(citizen,s.id))continue;
+    const d=dist(citizen.position,s.position);
+    if(d<distance){distance=d;nearest=s;}
+  }
+  const actions=[];
+  if(nearest&&distance>1.8){
+    actions.push({type:'MOVE',durationMinutes:Math.max(2,Math.ceil(distance*2)),
+      targetId:nearest.id,targetPosition:nearest.position,purpose:'survival',concepts:[]});
+  }else if(!sleep)return null;
+  else if(isSleepUnsafeTerrainKind(terrainAt(world,citizen.position.x,citizen.position.y).kind)){
+    const dry=nearestDryLandPoint(world,citizen.position,10,{sleepSafe:true});
+    const travel=dist(citizen.position,dry);
+    if(travel>.1)actions.push({type:'MOVE',durationMinutes:Math.max(2,Math.ceil(travel*2)),
+      targetPosition:dry,purpose:'survival',concepts:[]});
+  }
+  actions.push({type:sleep?'SLEEP':'REST',durationMinutes:sleep?240:30,purpose:'survival'});
+  return {source:'reflex',concepts:[],actions};
+}
+
+export function survivalFallback(world,citizen){
+  if(!citizen.alive||citizen.currentActionId)return null;
+  const b=citizen.body,ambient=Number(world.environment?.temperatureC??18);
+  if(b.ageMinutes<2*525600&&(b.hydration<55||b.calories<55||b.sleepPressure>75)){
+    const caregiver=Object.keys(citizen.relationships||{})[0]||citizen.knownEntityIds.find(id=>id!==citizen.id);
+    const actions=caregiver?[{type:'COMMUNICATE',durationMinutes:2,targetId:caregiver,
+      purpose:'survival',payload:{primitiveSignal:'need'}}]:[];
+    actions.push({type:'REST',durationMinutes:8,purpose:'survival'});
+    return {source:'reflex',concepts:[],actions};
+  }
+  const past=citizen.cognition?.life?.returned?.conditions;
+  const thirsty=b.hydration<(past?.hydration<15?50:35);
+  const hungry=b.calories<(past?.calories<10?45:30);
+  const tired=b.sleepPressure>(past?.sleepPressure>95?75:85);
+  // An unavailable resource must yield to the other needs. Cold-weather
+  // shelter seeking used to preempt even critical food and water decisions.
+  const drink=thirsty&&nearestKnownResourcePlan(world,citizen,'water','DRINK');
+  const eat=hungry&&nearestKnownResourcePlan(world,citizen,'food','EAT');
+  if(b.hydration<15&&drink)return drink;
+  if(b.calories<10&&eat)return eat;
+  if(drink)return drink;
+  if(tired&&b.hydration>=15)return refuge(world,citizen,true);
+  if(eat)return eat;
+  if(thirsty||hungry){
+    const targetPosition=explorationTarget(world,citizen);
+    return {source:'reflex',concepts:[],actions:[{type:'MOVE',durationMinutes:5,
+      targetPosition,purpose:'biological_need',concepts:[]}]};
+  }
+  if(ambient<5||ambient>36)return refuge(world,citizen,false);
+  return null;
+}
+
+function nearestKnownResourcePlan(world,citizen,type,terminal){
+  const kg=type==='water'?.7:.3;
+  const held=holderCandidates(world,citizen.id).find(o=>availableRation(o,citizen.id,type,kg)&&
+    knowsEntity(citizen,o.id)&&recentFailure(citizen,terminal,o.id,world.clock.worldMinute)<.5);
+  if(held)return {source:'reflex',concepts:[],actions:[{type:terminal,targetId:held.id,
+    durationMinutes:5,purpose:'biological_need',concepts:[]}]};
+  let d=null,score=Infinity;
+  for(const source of world.resourceDeposits){
+    if(source.type!==type||!(source.quantity>=kg)||!knows(citizen,resourceConceptId(source)))continue;
+    const cost=dist(citizen.position,source.position)+
+      recentFailure(citizen,terminal,source.id,world.clock.worldMinute)*150;
+    if(cost<score){d=source;score=cost;}
+  }
+  if(!d)return null;
+  const distance=dist(citizen.position,d.position),concept=resourceConceptId(d);
+  const common={targetId:d.id,purpose:'biological_need',concepts:[concept]};
+  const actions=[];
+  if(distance>1)actions.push({...common,type:'MOVE',durationMinutes:Math.max(2,Math.ceil(distance*2)),targetPosition:d.position});
+  actions.push({...common,type:terminal,durationMinutes:5});
+  return {source:'reflex',concepts:[concept],actions};
+}
 
 export function localDeliberation(world,citizen,at=world.clock.worldMinute){
   return chooseAffordance(world,citizen,at,{includeProgram:true,accept:proposal=>validateCognitiveProposal(world,citizen,proposal).ok});

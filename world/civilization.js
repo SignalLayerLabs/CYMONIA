@@ -104,6 +104,16 @@ export function rememberAction(citizen,action,resolved,before){
     const delta=citizen.body[sense]-before[sense];
     if(Number.isFinite(delta)&&Math.abs(delta)>=.01)changes[sense]=Math.round(delta*100)/100;
   }
+  // Failed targets lose priority temporarily. New success replaces the
+  // evidence immediately, including when a previously empty source recovers.
+  const lessons=Array.isArray(life.lessons)?life.lessons:[];
+  const targetId=action.targetId??null;
+  const matches=l=>l?.type===type&&l.targetId===targetId;
+  if(!resolved||lessons.some(matches)){
+    const prior=lessons.find(matches);
+    const lesson={type,targetId,minute,failed:!resolved,attempts:(prior?.attempts||0)+1};
+    life.lessons=[...lessons.filter(l=>!matches(l)).slice(-7),lesson];
+  }
   if(resolved&&Object.keys(changes).length){
     // Remember one consequence per vicinity. Repeating an activity in the
     // same spot should not displace every other remembered location.
@@ -140,6 +150,14 @@ function bodilyPreference(citizen,memory,at){
   return preference;
 }
 
+export function recentFailure(citizen,type,targetId,at){
+  const lessons=citizen.cognition?.life?.lessons;
+  if(!Array.isArray(lessons))return 0;
+  const l=lessons.find(item=>item?.type===type&&item.targetId===(targetId??null));
+  if(!l?.failed||!Number.isFinite(l.minute)||l.minute>at)return 0;
+  return 1/(1+(at-l.minute)/Math.min(1440,120*l.attempts));
+}
+
 // A place is weaker evidence than repeating the activity itself. Do not
 // count the same episode twice or assume that a remembered benefit persists.
 export function rememberedPreference(citizen,actions,targetId,at){
@@ -147,6 +165,10 @@ export function rememberedPreference(citizen,actions,targetId,at){
   if(!life)return 0;
   let preference=targetId&&targetId===life.seekId ? .12 : 0;
   const episodes=Array.isArray(life.episodes)?life.episodes:[];
+  for(const action of actions){
+    const target=action.targetId??targetId;
+    if(target)preference-=.2*recentFailure(citizen,action.type,target,at);
+  }
   let recalled;
   for(let i=episodes.length-1;i>=0;i--){
     const episode=episodes[i];
@@ -172,6 +194,7 @@ function personalExperience(world,citizen,life){
   const at=world.clock.worldMinute,b=citizen.body;
   const bonds=[...new Set([life.seekId,life.lastContact?.otherId,life.latestEncounter?.otherId])];
   return {
+    returned:life.returned,lessons:Array.isArray(life.lessons)?life.lessons.slice(-8):[],
     exploration:explorationContext(citizen,life,at),
     identity:text(life.identity,240)||undefined,feeling:text(life.feeling,160)||undefined,
     wish:text(life.wish,240)||undefined,seekId:life.seekId,previousWish:text(life.previousWish,240)||undefined,
