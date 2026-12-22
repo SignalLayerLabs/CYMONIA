@@ -15,3 +15,25 @@ Keep the same observation, clock, proposal and runtime ceilings per resident in 
 ## Claims
 
 A checkpoint with mean absolute error below 0.08 is an operational discovery in the instrument task. Distinguish exposure to testimony, personal measurements, independent validation, and a first crossing before testimony. An architectural change is a change to the features used in subsequent learning. Estimate its effect against the prior model on identical private inputs. Accept local changes based only on local observations. Log negative and rejected results. Activity and public statements carry no evidentiary weight for a singularity. The pilot cannot establish consciousness, general intelligence, sustained recursion or a civilizational transition.
+
+## Registered follow-up after the pilot
+
+The pilot produced no independent report checks and no births. Do not change
+this record. Run the same E and F implementations on seeds 8081, 12011,
+23497, 38261, 51199, 64007, 72173 and 95231. Test the final F minus E
+contrast with the same held-out evaluation, paired sign flips and intervals.
+Use a two-sided 0.05 threshold. Record actual verification and every failure.
+These are new seeds and the same apparatus, code and lab.
+
+After each F endpoint, create a separate branch for an explicitly induced
+birth using the first available compatible pair. Fast-forward gestation in
+isolation. If a parent transmits a representation, compare the child's fit
+with an otherwise identical clone using the initial basis on twelve shared
+measurements and 24 further independent inputs. Use no parental coefficients.
+Report missing births or missing inheritance. This is a developmental test,
+not evidence of spontaneous reproduction or multigenerational acceleration.
+
+In a separate intervention at the endpoint, deliver a true instrument report
+and a deliberately biased measurement in matched copies of two residents.
+Control contact and ask for an independent measurement. Record belief
+revision and trust. This tests a mechanism, separate from voluntary checking.
