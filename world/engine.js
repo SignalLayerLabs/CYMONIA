@@ -1,3 +1,4 @@
+import {settleAction} from './development.js';
 import {bodySnapshot,rememberAction,publicCivilization} from './civilization.js';
 import {withDecisionObjects} from './decision-objects.js';
 import {compactOperationalState} from './operational-state.js';
@@ -235,6 +236,7 @@ function* stepSegment(world,from,to,environmentStep,batch){
         queueCognition(world,citizen,'physical_action_failed',.85,action.endsWorldMinute,event.id);
       }
     }
+    if(citizen?.alive)settleAction(citizen,action,resolved);
     if(citizen?.alive)rememberAction(citizen,action,resolved,before);
     if(resolved&&citizen?.alive&&!continued&&plan?.status!=='interrupted'){
       settleNeuralDecision(citizen,plan,true);

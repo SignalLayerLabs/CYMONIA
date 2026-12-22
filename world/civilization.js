@@ -1,3 +1,4 @@
+import {developmentSummary} from './development.js';
 import {ACTION_TYPES} from './constants.js';
 import {learn,knows,knowsEntity} from './epistemics.js';
 import {appendEvent} from './ledger.js';
@@ -194,7 +195,7 @@ function personalExperience(world,citizen,life){
   const at=world.clock.worldMinute,b=citizen.body;
   const bonds=[...new Set([life.seekId,life.lastContact?.otherId,life.latestEncounter?.otherId])];
   return {
-    returned:life.returned,lessons:Array.isArray(life.lessons)?life.lessons.slice(-8):[],
+    development:developmentSummary(citizen),returned:life.returned,lessons:Array.isArray(life.lessons)?life.lessons.slice(-8):[],
     exploration:explorationContext(citizen,life,at),
     identity:text(life.identity,240)||undefined,feeling:text(life.feeling,160)||undefined,
     wish:text(life.wish,240)||undefined,seekId:life.seekId,previousWish:text(life.previousWish,240)||undefined,

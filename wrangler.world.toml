@@ -9,6 +9,7 @@ crons = ["* * * * *"]
 binding = "AI"
 
 [vars]
+ADAPTIVE_COGNITION = "true"
 CIVILIZATION_AWARENESS = "true"
 RETURN_ID = "2026-12-22-population-return"
 SHORE_REPAIR_ID = "2026-12-18-blocked-shore"

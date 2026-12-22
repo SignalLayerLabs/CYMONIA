@@ -1,3 +1,4 @@
+import {enableDevelopment} from '../../world/development.js';
 import {introduceCivilization} from '../../world/civilization.js';
 import {planningQuantum} from '../../world/actions.js';
 import {advanceEnvironment} from '../../world/environment.js';
@@ -1247,6 +1248,7 @@ export class SovereignWorld {
       if(this.env.PROGRAMMABLE_AGE==='true'&&this.env.SINGULARITY==='true'){
         (this.world.runtime??={}).singularityEnabled=true;
       }else if(this.world.runtime?.singularityEnabled)delete this.world.runtime.singularityEnabled;
+      if(this.env.ADAPTIVE_COGNITION==='true')enableDevelopment(this.world);
       if(this.env.CIVILIZATION_AWARENESS==='true')introduceCivilization(this.world);
       const useAmbientWorkersAI=this.env?.AUTONOMOUS_WORKERS_AI!=='false';
       const hasHumanDirection=()=>this.world.cognitionQueue?.some(item=>item.reason==='human_direction');

@@ -1,3 +1,4 @@
+import {developmentBias} from './development.js';
 import {rememberedPreference,chosenJourney} from './civilization.js';
 import {holderCandidates} from './decision-objects.js';
 import {knows,knowsEntity} from './epistemics.js';
@@ -480,6 +481,7 @@ function scoreCandidate(citizen,candidate,at,{state,persistent,desired,journey,a
   neuralActivations(citizen,candidate,strategy,relationValue,activation);
   return Number(candidate.utility||0)
     +rememberedPreference(citizen,actions,candidate.targetId,at)
+    +developmentBias(citizen,actions.at(-1),at)
     +neuralPreference(citizen.cognition.brain,activation)
     +AFFORDANCE_WEIGHTS.strategy*strategy
     +AFFORDANCE_WEIGHTS.curiosity*clamp01(psychology.curiosity)*clamp01(candidate.knowledgeGap||candidate.novelty)
