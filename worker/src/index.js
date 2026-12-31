@@ -298,7 +298,7 @@ async function advanceInBatches(world,now,options){
     if(options.traceRecovery)console.log('CYMONIA_RECOVERY_BATCH',phase,count);
     await options.cooperate();
     const now=Date.now();
-    if(now-started>1000)console.log('CYMONIA_SLOW_BOUNDARY',JSON.stringify({
+    if((phase.startsWith('profile:')&&now-started>=50)||now-started>1000)console.log('CYMONIA_SLOW_BOUNDARY',JSON.stringify({
       minute:world.clock.worldMinute,nextPhase:phase,offset:count,elapsedMs:now-started,
     }));
     started=now;
@@ -1330,8 +1330,10 @@ export class SovereignWorld {
       const worldRule=age?.installation?.scope==='world';
       let worldRuleRan=false;
       const advance=(now,options)=>{
-        if(deferCheckpoint&&this.hasLargeResidentWorld())
+        if(deferCheckpoint&&this.hasLargeResidentWorld()){
           options.cooperate=()=>this.yieldRuntime({syncStorage:false});
+          if(this.env.RUNTIME_BOUNDARY_PROFILE==='true')options.profileEvery=24;
+        }
         if(!activeRule||!programmable||(worldRule&&worldRuleRan))
           return advanceWorldBounded(this.world,now,maxCatchup,maxOutage,options);
         worldRuleRan=worldRule;
