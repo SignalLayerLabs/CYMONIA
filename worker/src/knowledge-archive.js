@@ -11,6 +11,7 @@ const VERIFY_BATCH_BINS=32,VERIFY_BATCH_BYTES=512*1024;
 const INDEX_STRINGS=65536,INDEX_STRING_UNITS=2*1024*1024;
 const MIN_COMPACT_KNOWN_ENTITIES=512;
 const MIN_BASE_RECORDS=4096,MAX_BASE_BYTES=4*1024*1024;
+const HOT_MEMBERSHIP_BYTES=1024*1024,HOT_MEMBERSHIP_STORES=32,HOT_MEMBERSHIP_DELTA=128,HOT_MEMBERSHIP_WARMUP=8;
 const BASE_FIELDS=['concepts','entities','rows','offsets','sourceCounts','active'];
 const DELTA_FORMAT='knowledge-index-delta-v1';
 const encoder=new TextEncoder(),decoder=new TextDecoder();
@@ -297,13 +298,27 @@ class SharedStringColumn {
 // resident's knowledge. Zero is empty, the sign stores presence.
 class CodeMembership {
   constructor(){this.entries=new Int32Array(512);}
+  // Four ways at the same fixed memory cost. Nearby objects and concepts
+  // often collide in their low bits; retain a bounded MRU set per bucket.
   get(code){
-    if(code>=0x7fffffff)return undefined;
-    const entry=this.entries[code&511];
-    return Math.abs(entry)===code+1?entry>0:undefined;
+    if(!Number.isSafeInteger(code)||code<0||code>=0x7fffffff)return undefined;
+    const base=(code&127)*4,wanted=code+1;
+    for(let i=base;i<base+4;i++){
+      const entry=this.entries[i];
+      if(Math.abs(entry)!==wanted)continue;
+      for(let j=i;j>base;j--)this.entries[j]=this.entries[j-1];
+      this.entries[base]=entry;
+      return entry>0;
+    }
+    return undefined;
   }
   set(code,present){
-    if(code<0x7fffffff)this.entries[code&511]=present?code+1:-(code+1);
+    if(!Number.isSafeInteger(code)||code<0||code>=0x7fffffff)return present;
+    const base=(code&127)*4,wanted=code+1;
+    let i=base+3;
+    for(let j=base;j<base+4;j++)if(Math.abs(this.entries[j])===wanted){i=j;break;}
+    for(let j=i;j>base;j--)this.entries[j]=this.entries[j-1];
+    this.entries[base]=present?wanted:-wanted;
     return present;
   }
 }
@@ -311,18 +326,18 @@ class CodeMembership {
 function compactEntityList(archive,values){
   // Live membership appends IDs and keeps the existing ordered array reads.
   const column=new SharedStringColumn(archive,values,false),read=i=>column.at(i);
-  let membership=null;
+  let membership=null;const hotKey={};
   const has=value=>{
     const code=value===null?0:archive.columnStringCodes.get(value);
     if(code===undefined)return typeof value!=='string'&&Array.prototype.includes.call(list,value);
     membership??=new CodeMembership();
-    return membership.get(code)??membership.set(code,column.indexOfCode(code,0)!==-1);
+    return membership.get(code)??membership.set(code,archive.hotHasColumn(hotKey,code,column,null,1024)??(column.indexOfCode(code,0)!==-1));
   };
   const append=(...incoming)=>{
     for(const entry of incoming){
       const index=column.length;
       column.set(index,entry);
-      membership?.set(column.readCode(index),true);
+      const code=column.readCode(index);membership?.set(code,true);archive.updateHotConcept(hotKey,code,true);
     }
     return column.length;
   };
@@ -358,14 +373,14 @@ function compactEntityList(archive,values){
       if(numeric(key)&&Number(key)<=column.length){
         const index=Number(key);
         if(index===column.length)append(value);
-        else{column.set(index,value);membership=null;columnStorage.get(list).revision++;}
+        else{column.set(index,value);membership=null;archive.dropHotMembership(hotKey);columnStorage.get(list).revision++;}
         return true;
       }
       if(key==='length'&&value===column.length)return true;
       throw new Error('known_entity_list_requires_contiguous_membership');
     },
   });
-  columnStorage.set(list,{read,revision:0,releaseMembership:()=>{membership=null;},park:restore=>column.park(restore),batch:(start,end)=>{
+  columnStorage.set(list,{read,revision:0,releaseMembership:()=>{membership=null;archive.dropHotMembership(hotKey);},park:restore=>{archive.dropHotMembership(hotKey);column.park(restore);},batch:(start,end)=>{
     const result=new Array(end-start);
     for(let i=start;i<end;i++)result[i-start]=read(i);
     return result;
@@ -389,6 +404,7 @@ export class KnowledgeArchive {
     this.offsetCache=new Map();
     this.deadPages=new Set();
     this.entityMatchCache=new Map();this.entityMatchIndices=0;
+    this.hotMembership=new Map();this.hotMembershipBytes=0;this.hotMembershipMisses=new WeakMap();
     this.columnStrings=new ArchiveStrings();this.columnStringCodes=new CompactStringIndex(this.columnStrings);
     this.indexStringPool=new Map();this.indexStringPoolUnits=0;this.indexStringPoolHits=0;
     this.maxIndexStrings=maxIndexStrings;this.maxIndexStringUnits=maxIndexStringUnits;
@@ -398,6 +414,7 @@ export class KnowledgeArchive {
     this.pageRefs.clear();this.pageCounts.clear();this.offsetCache.clear();
     this.deadPages.clear();
     this.entityMatchCache.clear();this.entityMatchIndices=0;
+    this.clearHotMembership();
     this.columnStrings=new ArchiveStrings();this.columnStringCodes=new CompactStringIndex(this.columnStrings);
     this.indexStringPool.clear();this.indexStringPoolUnits=0;this.indexStringPoolHits=0;
     this.bins.clear();this.binCache.clear();this.binCacheBytes=0;
@@ -411,12 +428,57 @@ export class KnowledgeArchive {
       for(const column of [store.rows,store.offsets,store.sourceCounts,store.active])
         logicalIndexBytes+=columnStorage.get(column).bytes();
     }
-    return {logicalIndexBytes,residentStringColumnBytes,residentIndexStrings:this.columnStrings.length-2,cachedCodeUnits:this.cachedCodeUnits,dirtyCodeUnits:this.dirtyCodeUnits,
+    return {logicalIndexBytes,residentStringColumnBytes,hotMembershipBytes:this.hotMembershipBytes,residentIndexStrings:this.columnStrings.length-2,cachedCodeUnits:this.cachedCodeUnits,dirtyCodeUnits:this.dirtyCodeUnits,
     cachedPages:this.cache.size,pageReads:this.pageReads,livePages:this.pageRefs.size,
     serializedCodeUnits:this.serializedCodeUnits,compressedBytes:this.backingBytes+this.binCacheBytes,
     pendingCompressedBytes:this.backingBytes,cachedBinBytes:this.binCacheBytes,archivedCompressedBytes:[...this.bins.values()].reduce((n,b)=>n+b.size,0),
     maxCompressedBytes:this.maxBackingBytes,storage:this.sql?'packed-sqlite':'compressed-ram',sqlRowsRead:this.sqlRowsRead,sqlRowsWritten:this.sqlRowsWritten,
     indexStringPoolEntries:this.indexStringPool.size,indexStringPoolUnits:this.indexStringPoolUnits,indexStringPoolHits:this.indexStringPoolHits};}
+  // Large residents have thousands of exact concept codes. A bounded LRU
+  // of sorted numeric membership directories turns repeated cache misses into
+  // binary searches. It stores no strings/evidence and never enters a seal.
+  dropHotMembership(store){
+    const entry=this.hotMembership.get(store);
+    this.hotMembershipMisses.delete(store);
+    if(entry){this.hotMembershipBytes-=entry.bytes;this.hotMembership.delete(store);}
+  }
+  clearHotMembership(){this.hotMembership.clear();this.hotMembershipBytes=0;this.hotMembershipMisses=new WeakMap();}
+  hotHasConcept(store,code){
+    return this.hotHasColumn(store,code,store.concepts,columnStorage.get(store.active).read,MIN_BASE_RECORDS);
+  }
+  hotHasColumn(store,code,column,active,minimum){
+    const length=column.length,bytes=length*4;
+    if(length<minimum||bytes>HOT_MEMBERSHIP_BYTES)return undefined;
+    let entry=this.hotMembership.get(store);
+    if(!entry){
+      const misses=(this.hotMembershipMisses.get(store)||0)+1;
+      this.hotMembershipMisses.set(store,misses);
+      if(misses<HOT_MEMBERSHIP_WARMUP)return undefined;
+      this.hotMembershipMisses.delete(store);
+      while(this.hotMembershipBytes+bytes>HOT_MEMBERSHIP_BYTES||this.hotMembership.size>=HOT_MEMBERSHIP_STORES)
+        this.dropHotMembership(this.hotMembership.keys().next().value);
+      const codes=new Uint32Array(length);
+      let count=0;
+      for(let i=0;i<length;i++)if(!active||active(i)){
+        const value=column.readCode(i);
+        if(value!==1)codes[count++]=value;
+      }
+      entry={codes:codes.subarray(0,count).sort(),bytes,delta:new Map()};
+      this.hotMembership.set(store,entry);this.hotMembershipBytes+=bytes;
+    }else{
+      this.hotMembership.delete(store);this.hotMembership.set(store,entry);
+    }
+    if(entry.delta.has(code))return entry.delta.get(code);
+    let lo=0,hi=entry.codes.length;
+    while(lo<hi){const mid=(lo+hi)>>>1;if(entry.codes[mid]<code)lo=mid+1;else hi=mid;}
+    return entry.codes[lo]===code;
+  }
+  updateHotConcept(store,code,present){
+    const entry=this.hotMembership.get(store);
+    if(!entry)return;
+    entry.delta.set(code,present);
+    if(entry.delta.size>HOT_MEMBERSHIP_DELTA)this.dropHotMembership(store);
+  }
   stringCode(value){
     const prior=this.columnStringCodes.get(value);
     if(prior!==undefined){this.indexStringPoolHits++;return prior;}
@@ -738,6 +800,7 @@ export class KnowledgeArchive {
     this.serializedCache.clear();this.serializedCodeUnits=0;
     this.binCache.clear();this.binCacheBytes=0;
     if(dropLookupIndexes){
+      this.clearHotMembership();
       this.columnStrings.compact();
       this.entityMatchCache.clear();this.entityMatchIndices=0;
       for(const store of this.stores){
@@ -885,6 +948,7 @@ export class KnowledgeArchive {
     this.stores.add(store);this.citizenStores.set(citizen,store);citizen.knowledge=store.array;return store.array;
   }
   releaseStore(store){
+    this.dropHotMembership(store);
     for(const entry of store.entityCache.values())this.dropEntityMatches(entry);
     for(const id of store.rows)if(id)this.releasePage(id);
     for(const pending of store.dirty.values())this.dirtyCodeUnits-=pending.units;
@@ -1035,9 +1099,13 @@ class ArchivedKnowledge {
     this.sourceCount+=sources-(this.sourceCounts[index]||0);this.sourceCounts[index]=sources;
     if(this.active[index])this.activeCount++;
     const newCode=this.concepts.readCode(index);
-    if(this.conceptMembership&&was&&oldCode!==1&&(oldCode!==newCode||!this.active[index]))
-      this.conceptMembership.set(oldCode,this.firstActiveConcept(oldCode,concept)!==-1);
-    if(this.active[index]&&newCode!==1)this.conceptMembership?.set(newCode,true);
+    if(this.conceptMembership&&was&&oldCode!==1&&(oldCode!==newCode||!this.active[index])){
+      const present=this.firstActiveConcept(oldCode,concept)!==-1;
+      this.conceptMembership.set(oldCode,present);this.archive.updateHotConcept(this,oldCode,present);
+    }
+    if(this.active[index]&&newCode!==1){
+      this.conceptMembership?.set(newCode,true);this.archive.updateHotConcept(this,newCode,true);
+    }
   }
   raw(index){
     const pending=this.dirty.get(index);if(pending)return pending.entry;
@@ -1072,7 +1140,7 @@ class ArchivedKnowledge {
     if(code===1)return this.firstActiveConcept(code,concept)!==-1;
     this.conceptMembership??=new CodeMembership();
     return this.conceptMembership.get(code)??
-      this.conceptMembership.set(code,this.firstActiveConcept(code,concept)!==-1);
+      this.conceptMembership.set(code,this.archive.hotHasConcept(this,code)??(this.firstActiveConcept(code,concept)!==-1));
   }
   anyConcept(concept){
     for(let i=0;i<this.concepts.length;i++)if((this.concepts.at(i)||this.fallbackIds.get(i))===concept)return true;
@@ -1177,14 +1245,24 @@ class ArchivedKnowledge {
     const length=this.entities.length;
     const start=cached?.length??0;
     if(start===length)return indices.map(i=>this.view(i));
-    if(!this.entities.other.size&&id!==undefined){
-      // The common case is a column of single IDs and nulls. Search its
-      // numeric codes natively instead of visiting every record in JS.
-      if(knownCode!==undefined)for(let i=this.entities.indexOfCode(knownCode,start);i!==-1;i=this.entities.indexOfCode(knownCode,i+1)){
+    // Search packed single-ID codes natively even when a few entries carry
+    // multi-entity provenance. The sparse exception map is exact; scanning
+    // all historical records just because one is multi-entity is unnecessary.
+    if(knownCode!==undefined&&knownCode!==1)
+      for(let i=this.entities.indexOfCode(knownCode,start);i!==-1;i=this.entities.indexOfCode(knownCode,i+1))
         if(this.active[i])indices.push(i);
+    if(id===undefined||knownCode===1){
+      // Code 1 also represents undefined; preserve the old special-case
+      // semantics, including entries without an exception-map value.
+      for(let i=this.entities.indexOfCode(1,start);i!==-1;i=this.entities.indexOfCode(1,i+1))
+        if(this.entities.matches(i,id,knownCode)&&this.active[i])indices.push(i);
+    }else{
+      let extra=false;
+      for(const i of this.entities.other.keys())if(i>=start&&i<length&&this.entities.matches(i,id,knownCode)&&this.active[i]){
+        indices.push(i);extra=true;
       }
-    }else for(let i=start;i<length;i++)
-      if(this.entities.matches(i,id,knownCode)&&this.active[i])indices.push(i);
+      if(extra)indices.sort((a,b)=>a-b);
+    }
     if(cacheable)this.archive.retainEntityMatches(this,id,indices,length);
     return indices.map(i=>this.view(i));
   }
