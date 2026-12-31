@@ -1183,3 +1183,145 @@ test('native resident architecture affects shelter, survives restart and can be 
   assert.notEqual(environmentalExposure(r,r.citizens[0]).shelterId,r.buildings[0].id);
   assert.equal(r.objects.length,objectIndex);
 });
+
+test('Singularity chooses a bounded rotating cohort using measured world effects, not draft volume',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const calls=[],pending=[];
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',SINGULARITY:'true',SINGULARITY_COHORT_LIMIT:'50',AI:{run:async(_model,input)=>{
+    calls.push(JSON.parse(input.messages[1].content).actor.id);
+    return {response:{action:'pass'},usage:{prompt_tokens:110,completion_tokens:10}};
+  }}});
+  instance.ctx.waitUntil=work=>pending.push(work);
+  instance.programmableHost=async()=>host;
+  const w=instance.world,productive=w.citizens.at(-1),inactive=w.citizens[0],population=w.citizens.length;
+  w.runtime.singularityEnabled=true;
+  await host.turn(w,productive,{action:'read',path:sourcePath,goal:'Understand the valley'});
+  w.programmableAge.releases.push({actorId:productive.id,worldMinute:0,firstExecutionWorldMinute:0,revision:1,path:'/workspace/house.js',changes:['buildings.0'],effects:[{path:'buildings.0',before:'absent',after:'object'}]});
+  w.programmableAge.journal.push(...Array.from({length:10},()=>({actorId:inactive.id,type:'SOFTWARE_COMMITTED',worldMinute:0})));
+  await instance.processDevelopment();
+  await Promise.all(pending);
+  assert.equal(calls[0],productive.id);
+  assert.equal(w.runtime.developmentCohort.members.length,50);
+  assert.equal(new Set(w.runtime.developmentCohort.members).size,50);
+  const first=new Set(w.runtime.developmentCohort.members);
+  assert.equal(w.citizens.length,population);
+  await instance.processDevelopment();
+  w.clock.worldMinute+=7200;
+  await instance.processDevelopment();
+  assert.equal(w.runtime.developmentCohort.members.length,50);
+  assert.ok(w.runtime.developmentCohort.members.includes(productive.id));
+  assert.ok(w.runtime.developmentCohort.members.some(id=>!first.has(id)));
+});
+
+test('resident-authored waterways redirect terrain and public geography after durable reload',async t=>{
+  const {terrainAt}=await import('../world/terrain.js');
+  const {terrainAtPublic}=await import('../site/terrain-model.js');
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),w=instance.world,actor=w.citizens[0],source=w.resourceDeposits.find(d=>d.type==='water');
+  await host.turn(w,actor,{action:'read',path:sourcePath,goal:'Guide water through the valley'});
+  const shape={id:'resident-channel',kind:'river',sourceId:source.id,to:{x:80,y:48},halfWidth:1};
+  const original=terrainAt(w,70,48);
+  assert.notEqual(original.kind,'river');
+  const body=`return {baseline:true,edits:[{path:['livingWorld','waterworks'],value:[${JSON.stringify(shape)}]}]};`;
+  assert.equal(await host.turn(w,actor,{action:'run',goal:'Guide water through the valley',revision:0,body}),true);
+  assert.equal(w.programmableAge.releases.at(-1).actorId,actor.id);
+  assert.equal(terrainAt(w,70,48).kind,'river');
+  assert.equal(terrainAtPublic(publicWorld(w),70,48).kind,'river');
+  assert.equal(w.resourceDeposits.find(d=>d.id===source.id).quantity,source.quantity);
+  await instance.persist({forceSeal:true});
+  const restored=(await wake(storage)).instance.world;
+  assert.equal(terrainAt(restored,70,48).kind,'river');
+  assert.equal(terrainAtPublic(publicWorld(restored),70,48).kind,'river');
+  assert.equal(verifyLedger(restored),true);
+});
+
+test('malformed resident waterworks reject the full transaction without damaging existing terrain',()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),source=w.resourceDeposits.find(d=>d.type==='water');
+  const before=JSON.stringify(w.livingWorld);
+  assert.throws(()=>applyWorldEdits(w,[{path:['livingWorld','waterworks'],value:[{id:'bad',kind:'river',sourceId:source.id,to:{x:1000,y:48},halfWidth:2}]},{path:['environment','temperatureC'],value:333}]),/waterwork/i);
+  assert.equal(JSON.stringify(w.livingWorld),before);
+  assert.equal(w.environment.temperatureC,18);
+});
+
+test('a hanging executor cannot hold the canonical simulation pulse open',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),actor=w.citizens[0];
+  await host.turn(w,actor,{action:'read',path:sourcePath,goal:'Change weather'});
+  await host.turn(w,actor,{action:'run',revision:0,goal:'Change weather',body:'world.environment.temperatureC+=1;'});
+  const release=w.programmableAge.releases.at(-1);
+  await host.turn(w,actor,{action:'install',revision:w.programmableAge.revision,path:release.path,scope:'world'});
+  assert.ok(w.programmableAge.installation);
+  const hanging=createProgrammableHost(null,sourceFiles,'source-fixture',{dispatch:()=>new Promise(()=>{}),dispatchTimeoutMs:15});
+  const timer=new Promise((_,reject)=>setTimeout(()=>reject(new Error('canonical pulse remained blocked')),200));
+  await Promise.race([advanceWorldWithGuest(w,1000,30,360,{maxSegments:1},hanging),timer]);
+  assert.equal(w.clock.worldMinute,1);
+  assert.equal(w.programmableAge.installation.fault,null);
+});
+
+test('research context exposes reusable drafts and actual hydrography without prescribing projects',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),actor=w.citizens[0],source=w.resourceDeposits.find(d=>d.type==='water');
+  await host.turn(w,actor,{action:'read',path:sourcePath,goal:'Study the world'});
+  await host.turn(w,actor,{action:'edit',revision:0,edits:[{path:'/workspace/draft-one.js',source:'export function stepWorld(){return {baseline:true,edits:[]}}'}]});
+  const context=host.context(w,actor,{deliberating:true});
+  assert.equal(context.workspaceCapacity.activeFiles,1);
+  assert.equal(context.workspaceCapacity.fileLimit,256);
+  assert.deepEqual(context.ownDrafts,[{path:'/workspace/draft-one.js',revision:1,executed:false}]);
+  assert.ok(context.waterSources.some(d=>d.id===source.id));
+});
+
+test('fast research consumes the existing normal allocation sooner but never borrows the priority reserve',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const pending=[],calls=[];
+  const {instance}=await wake(storage,{PROGRAMMABLE_AGE:'true',SINGULARITY:'true',SINGULARITY_COHORT_LIMIT:'50',SINGULARITY_FAST_INTERVAL:'8',AI:{run:async(_model,input)=>{
+    calls.push(input);return {response:{action:'pass'},usage:{prompt_tokens:110,completion_tokens:10}};
+  }}});
+  instance.ctx.waitUntil=work=>pending.push(work);instance.programmableHost=async()=>host;
+  const w=instance.world;w.runtime.singularityEnabled=true;
+  await instance.processDevelopment();await Promise.all(pending);await instance.processDevelopment();
+  w.clock.worldMinute+=8;await instance.processDevelopment();
+  assert.equal(calls.length,2);
+  await Promise.all(pending);await instance.processDevelopment();
+  w.runtime.neuronBudget.usedNeurons=8000;
+  w.clock.worldMinute+=9999;await instance.processDevelopment();
+  assert.equal(calls.length,2);
+  assert.equal(w.runtime.neuronBudget.reservedNeurons,0);
+});
+
+test('a resident can open a new spring with conserved reservoir water and visible geography',async()=>{
+  const {terrainAt}=await import('../world/terrain.js');
+  const {totalTrackedMass}=await import('../world/materials.js');
+  const w=createSovereignGenesis({realEpochMs:0}),actor=w.citizens[0],mass=totalTrackedMass(w),water=w.environment.naturalReservoirs.waterKg,count=w.resourceDeposits.length;
+  await host.turn(w,actor,{action:'read',path:sourcePath,goal:'Find new water'});
+  await host.turn(w,actor,{action:'run',revision:0,goal:'Find new water',body:"world.spring({position:{x:80,y:70},quantity:100,renewPerDay:30,halfWidth:1});"});
+  assert.equal(w.resourceDeposits.length,count+1);
+  const deposit=w.resourceDeposits.at(-1);
+  assert.equal(deposit.type,'water');assert.equal(deposit.quantity,100);
+  assert.equal(w.environment.naturalReservoirs.waterKg,water-100);
+  assert.ok(Math.abs(totalTrackedMass(w)-mass)<1e-6);
+  assert.equal(terrainAt(w,80,70).kind,'river');
+  assert.equal(w.programmableAge.releases.at(-1).actorId,actor.id);
+});
+
+test('new springs coexist and reject overdrawing the reservoir without a partial mutation',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),actor=w.citizens[0],initial=w.resourceDeposits.length;
+  await host.turn(w,actor,{action:'read',path:sourcePath,goal:'Water supply'});
+  await host.turn(w,actor,{action:'run',revision:0,goal:'Water supply',body:"world.spring({position:{x:80,y:70},quantity:100});world.spring({position:{x:82,y:70},quantity:120});"});
+  assert.equal(w.resourceDeposits.length,initial+2);
+  assert.equal(w.livingWorld.waterworks.length,2);
+  w.environment.naturalReservoirs.waterKg=10;
+  await host.turn(w,actor,{action:'run',revision:w.programmableAge.revision,goal:'Water supply',body:"world.spring({position:{x:85,y:70},quantity:100});"});
+  assert.equal(w.resourceDeposits.length,initial+2);
+  assert.equal(w.livingWorld.waterworks.length,2);
+  assert.equal(w.environment.naturalReservoirs.waterKg,10);
+});
+
+test('resident programs can build distinct civil structures and later remove a house without losing inhabitants',async()=>{
+  const w=createSovereignGenesis({realEpochMs:0}),actor=w.citizens[0],population=w.citizens.length;
+  await host.turn(w,actor,{action:'read',path:sourcePath,goal:'A new settlement'});
+  await host.turn(w,actor,{action:'run',revision:0,goal:'A new settlement',body:"world.build({kind:'house',position:{x:75,y:70},massKg:12});world.build({kind:'bank',position:{x:78,y:70},massKg:20});world.build({kind:'barracks',position:{x:82,y:70},massKg:40});"});
+  assert.deepEqual(w.buildings.map(b=>b.kind),['house','bank','barracks']);
+  assert.equal(w.programmableAge.releases.at(-1).actorId,actor.id);
+  await host.turn(w,actor,{action:'run',revision:1,goal:'Reuse space',body:"return {baseline:true,edits:[{path:['buildings',0],remove:true}]};"});
+  assert.deepEqual(publicWorld(w).buildings.map(b=>b.kind),['bank','barracks']);
+  assert.equal(w.citizens.length,population);
+  assert.ok(verifyLedger(w));
+});

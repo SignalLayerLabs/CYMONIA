@@ -216,6 +216,7 @@ Your world is open-ended. currentWorld.schemas shows a few actual paths and fiel
 Available variables inside body:
 - self is the living record of the author, identical to world.citizens[index]. Numeric properties of self.body, self.psychology, self.position, self.skills are live. Your actor observation comes from these same fields.
 - To shape physical space in a run or app, world.build(spec) adds a structure and world.make(spec) adds an object, returning the writable record at your position by default. Choose any kind and custom fields. Set position:{x,y}, massKg, footprintRadius and protection:{thermal,precipitation} from 0 to 1 for buildings, quantity, material, massPerUnitKg and properties for objects. Design your own forms in JS with faces:[{color:'#rrggbb',points:[[x,y,z],...]}], polygons in draw order relative to the base. Mount existing buildings or objects by index to remodel, move or delete them. Direct edits and entirely new systems are also possible.
+- If your goal involves water, waterSources lists actual water deposits. A bounded livingWorld.waterworks array can contain up to 16 {id,kind:'river' or 'spring',sourceId,halfWidth:0.25..3,to:{x,y}} records (to is needed for a river, coordinates 0..100). Rivers branch from the chosen source's position; springs widen its outlet. world.spring({position:{x,y},quantity,renewPerDay,halfWidth}) opens a new gatherable spring by transferring existing water from the natural reservoir. These change terrain and travel costs and are visible to the Observer without creating water. Inspect/mount the existing list before updating; for its initial creation return edits for ['livingWorld','waterworks']. You may build any civil structure using world.build and remodel or dismantle existing ones. A small successful physical experiment is more useful evidence than an unexecuted draft; ownDrafts identifies your reusable paths and workspaceCapacity indicates storage constraints. Use test/execute/start to validate your own existing code where helpful; do not generate drafts just to fill the library. Your goal remains yours.
 - world is a writable JS object. You can access arbitrary existing data directly in JS by adding reads:[{path:[...],mount:true}] to your decision. This loads that exact path under world on every call. Assign or delete fields there. Use numeric array indices. Mount small records or individual fields, not whole large collections. No mount needed for a new root, self, numeric world.environment or the first 12 deposits. Collections in currentWorld.lengths are sparse arrays with real lengths. Append with push, use reads for unloaded entries. Objects need finite quantity, buildings and deposits need position:{x,y}. You may create new world keys with any JSON data. availableWorldKeys lists root names including inventions. Page through more with inspect and reads:[{path:[],start:96}]. Other residents need their own index. Personalize your work even if you study sharedCode.
 - world.minute is frame.to on the current simulation clock. world.log records a local diagnostic. frame has from,to,delta. For arbitrary additional state add reads:[{path:[...]}] to the JSON request and use views[0].value for scalars or copy:true records. For run/publish you can alternatively return {baseline:true,edits:[{path:[...],value:...}]}. Start paths at the actual key, with numeric array indices. Use remove:true for deletion. Use publish to set baseline:false to replace all physics or return realm, reads, time:{minute,rate}, software:{revision,edits,install}. realm is optional program memory, initially empty.
 For full ES modules use source instead of body and export your own stepWorld({frame,views,realm,sources,revision}) returning {baseline,edits}. For create/start a full module also receives state,input,outputs,scheduled and returns {baseline:true,edits,realm:{state,output}}. engine.js uses advanceWorldTo. You never need to locate a pre-existing stepWorld. Use feedback to fix drafts.
@@ -225,6 +226,35 @@ What would you choose to do with the ability to write and run your own software 
 const DEVELOPMENT_INTERVAL=24;
 const DEVELOPMENT_COMPLETION_TOKENS=1200;
 const DEVELOPMENT_TIMEOUT_MS=35000;
+
+// A bounded, rotating research cohort uses only host-observed execution evidence.
+// Publication volume and self-reported goals are not measures of success.
+function developmentResearchers(world, env, citizens, cursor){
+  const configured=Number(env.SINGULARITY_COHORT_LIMIT);
+  if(!world.runtime?.singularityEnabled||!Number.isSafeInteger(configured)||configured<1)return citizens;
+  const limit=Math.min(configured,50,citizens.length),epoch=Math.floor(world.clock.worldMinute/7200);
+  if(!limit)return citizens;
+  const runtime=world.runtime,known=new Map(citizens.map(c=>[c.id,c]));
+  let cohort=runtime.developmentCohort;
+  if(!cohort||cohort.members.length!==limit||cohort.members.some(id=>!known.has(id))||
+    (cohort.epoch!==epoch&&cursor%6===0)){
+    const scores=new Map(),add=(id,n)=>scores.set(id,(scores.get(id)||0)+n);
+    for(const release of world.programmableAge?.releases||[]){
+      if(!known.has(release.actorId)||release.firstExecutionWorldMinute==null||release.fault||!release.changes?.length)continue;
+      const physical=release.changes.some(path=>/^(buildings|objects|resourceDeposits|livingWorld|environment|organizations)\./.test(path));
+      const age=Math.max(0,world.clock.worldMinute-release.firstExecutionWorldMinute);
+      add(release.actorId,(physical?4:1)/(1+age/43200));
+    }
+    const ranked=citizens.filter(c=>(scores.get(c.id)||0)>0).sort((a,b)=>scores.get(b.id)-scores.get(a.id)||a.id.localeCompare(b.id));
+    // Reserve at least one place for exploration, even if incumbents dominate.
+    const elite=ranked.slice(0,Math.floor(limit*.8)),chosen=new Set(elite.map(c=>c.id));
+    const pool=citizens.filter(c=>!chosen.has(c.id)).sort((a,b)=>a.id.localeCompare(b.id));
+    const remaining=limit-elite.length,offset=pool.length?(epoch*remaining)%pool.length:0;
+    const members=[...elite,...Array.from({length:remaining},(_,i)=>pool[(offset+i)%pool.length])].map(c=>c.id);
+    cohort=runtime.developmentCohort={epoch,members};
+  }
+  return cohort.members.map(id=>known.get(id));
+}
 
 function serializeAIPrompt(context){return JSON.stringify([{role:'system',content:AI_SYSTEM_PROMPT},{role:'user',content:JSON.stringify(context)}]);}
 async function withTimeout(promise,timeoutMs,label='operation_timeout'){
@@ -1259,6 +1289,7 @@ export class SovereignWorld {
   async tick(maxCatchup=MAX_CATCHUP_WORLD_MINUTES,maxOutage=MAX_OUTAGE_WORLD_MINUTES,{maxSegments=Infinity,deferCheckpoint=false}={}){
     return this.mutateWorld(async()=>{
       if(Date.now()<this.persistenceDeferredUntilRealMs)return;
+      this.runtimePhase='tick';
       if(this.env.PROGRAMMABLE_AGE==='true'&&this.env.SINGULARITY==='true'){
         (this.world.runtime??={}).singularityEnabled=true;
       }else if(this.world.runtime?.singularityEnabled)delete this.world.runtime.singularityEnabled;
@@ -1269,6 +1300,7 @@ export class SovereignWorld {
       // Separate phases bound the work per handler. Only an incoming request
       // renews the platform's cumulative CPU window; alarms alone do not.
       if(deferCheckpoint&&this.pendingCheckpoint){
+        this.runtimePhase='checkpoint_development';
         // AI decisions share the planned save, rather than forcing a full
         // mature-world checkpoint after every short simulation boundary.
         if(!this.pendingForceSeal){
@@ -1276,6 +1308,7 @@ export class SovereignWorld {
           else if(hasHumanDirection())await this.processCognition(1,{reason:'human_direction'});
           await this.processDevelopment();
         }
+        this.runtimePhase='checkpoint_persist';
         await this.persist({forceSeal:Boolean(this.pendingForceSeal)});
         this.pendingCheckpoint=false;this.pendingForceSeal=false;
         this.pendingTrimmedMemories=0;
@@ -1287,11 +1320,13 @@ export class SovereignWorld {
       const activeRule=age?.installation&&!age.installation.fault;
       const dueTool=this.world.runtime?.singularityEnabled&&age?.toolQueue?.some(task=>task.nextMinute<=this.world.clock.worldMinute);
       const due=dueTool||age?.applications?.some(a=>!a.fault&&a.nextMinute!=null&&a.nextMinute<=this.world.clock.worldMinute);
+      this.runtimePhase='programmable_host';
       const programmable=activeRule||due?await this.programmableHost().catch(error=>{
         console.error('CYMONIA_PROGRAMMABLE_HOST_UNAVAILABLE',String(error?.message||error).slice(0,200));
         return null;
       }):null;
-      if(due&&programmable)await programmable.pulseApplication(this.world);
+      if(due&&programmable){this.runtimePhase='guest_application';await programmable.pulseApplication(this.world);}
+      this.runtimePhase='physical_advance';
       const worldRule=age?.installation?.scope==='world';
       let worldRuleRan=false;
       const advance=(now,options)=>{
@@ -1366,7 +1401,7 @@ export class SovereignWorld {
       }
       // Consume completed inference between ordinary saves. The writer lock
       // serializes edits with physics. Never force extra SQLite checkpoints.
-      if(deferCheckpoint&&!forceSeal&&!checkpointDue)await this.processDevelopment();
+      if(deferCheckpoint&&!forceSeal&&!checkpointDue){this.runtimePhase='development';await this.processDevelopment();}
       if(forceSeal||checkpointDue||cognitionChanged){
         if(deferCheckpoint){
           this.pendingCheckpoint=true;
@@ -1417,10 +1452,12 @@ export class SovereignWorld {
     // Alarms and the local timer share one phase. Incoming events coalesce;
     // they cannot build a backlog of writers while compression is yielding.
     if(this.runtimePulsePromise)return this.runtimePulsePromise;
+    this.runtimePulseStartedAt=Date.now();
+    this.runtimePhase='await_ready';
     const pending=this.advanceRuntimePulse(alarmInfo);
     this.runtimePulsePromise=pending;
     try{return await pending;}
-    finally{if(this.runtimePulsePromise===pending)this.runtimePulsePromise=null;}
+    finally{if(this.runtimePulsePromise===pending){this.runtimePulsePromise=null;this.runtimePhase=null;}}
   }
   runtimeCpuWindowExpired(reserveMs=0){
     return typeof this.lastIncomingRequestRealMs==='number'&&
@@ -1440,6 +1477,7 @@ export class SovereignWorld {
     let runtime=ensureRuntime(this.world);
 
     const savingCheckpoint=Boolean(this.pendingCheckpoint);
+    this.runtimePhase='waiting_writer';
     try{
       await this.tick(ALARM_MAX_ADVANCE_WORLD_MINUTES,MAX_OUTAGE_WORLD_MINUTES,{maxSegments:ALARM_MAX_SEGMENTS,deferCheckpoint:true});
       runtime=ensureRuntime(this.world);
@@ -1554,13 +1592,16 @@ export class SovereignWorld {
     // Allow a burst, then pace further turns to the UTC quota reset using
     // observed costs. Never borrow the priority reserve for development.
     const untilReset=(86400000-Date.now()%86400000)/REAL_MS_PER_WORLD_MINUTE;
-    const interval=remaining>config.limits.normal*.65?DEVELOPMENT_INTERVAL:
-      Math.max(DEVELOPMENT_INTERVAL,Math.ceil(untilReset*(runtime.developmentCost??10)/Math.max(1,remaining)));
+    const requested=Number(this.env.SINGULARITY_FAST_INTERVAL);
+    const base=runtime.singularityEnabled&&Number.isSafeInteger(requested)&&requested>=8?Math.min(requested,DEVELOPMENT_INTERVAL):DEVELOPMENT_INTERVAL;
+    const interval=remaining>config.limits.normal*.65?base:
+      Math.max(base,Math.ceil(untilReset*(runtime.developmentCost??10)/Math.max(1,remaining)));
     if(at-(runtime.lastDevelopmentWorldMinute??-Infinity)<interval)return false;
     const citizens=world.citizens.filter(c=>c.alive);
     if(!citizens.length)return false;
     const cursor=runtime.developmentCursor||0;
-    const citizen=citizens[Math.floor(cursor/6)%citizens.length];
+    const researchers=developmentResearchers(world,this.env,citizens,cursor);
+    const citizen=researchers[Math.floor(cursor/6)%researchers.length];
     // Both queues share the daily allowance. A failed human-direction retry
     // can precede every development turn, so only back off the failing queue.
     if(neuronCapacity(budget,'normal',config.limits)<=0||Date.now()-Number(runtime.lastDevelopmentFailureRealMs||0)<AI_RETRY_COOLDOWN_MS)return false;
@@ -1774,6 +1815,7 @@ export class SovereignWorld {
           issue:runtime.developmentIssue,
           ...(runtime.developmentStatus==='provider_error'?{failure_class:runtime.developmentFailureClass}:{}),
           status:runtime.developmentStatus==='requested'&&!this.developmentInference?'interrupted':runtime.developmentStatus??null,
+          ...(runtime.developmentCohort?{cohort:{size:runtime.developmentCohort.members.length,epoch:runtime.developmentCohort.epoch}}:{}),
         },
         ai_budget:{
           day:budget.day,
@@ -1800,7 +1842,8 @@ export class SovereignWorld {
         websocket:{mode:'hibernation',clients:this.ctx.getWebSockets().length},
         scheduler:{interval_ms:SCHEDULER_HEARTBEAT_MS,last_received_real_ms:this.lastSchedulerHeartbeatRealMs??null},
         runtime_driver:{timer_active:this.runtimeTimer!=null||Boolean(this.runtimeLoopRunning),pulse_running:Boolean(this.runtimePulsePromise),
-          awaiting_cold_cpu_renewal:Boolean(this.awaitingColdCpuRenewal)},
+          awaiting_cold_cpu_renewal:Boolean(this.awaitingColdCpuRenewal),
+          pulse_phase:this.runtimePulsePromise?this.runtimePhase:null,pulse_age_ms:this.runtimePulsePromise?Date.now()-this.runtimePulseStartedAt:null},
         knowledge_archive:this.knowledgeArchive?.stats()??null,
         seal_read_index_ready:Boolean(this.sealIndexReady),
         last_checkpoint_real_ms:Math.max(checkpointRealMs,this.lastCompletedCheckpointRealMs??0),

@@ -1,6 +1,7 @@
 import {appendEvent} from './ledger.js';
 
 const WORKSPACE_BYTES=1024*1024;
+export const WORKSPACE_FILE_LIMIT=256;
 const FILE_BYTES=48*1024;
 const encode=value=>new TextEncoder().encode(value);
 const own=(record,key)=>Object.hasOwn(record,key);
@@ -69,7 +70,7 @@ export async function writeWorldFiles(world,citizen,expected,edits,authoring='ed
   }
   if(!changes.length)throw new Error('No file changes');
   const version={revision:expected+1,parent:expected,authorId:citizen.id,worldMinute:world.clock.worldMinute,changes,authoring};
-  if(Object.keys(files).length>256||sourceBytes+encode(JSON.stringify([...age.versions,version])).length>WORKSPACE_BYTES)
+  if(Object.keys(files).length>WORKSPACE_FILE_LIMIT||sourceBytes+encode(JSON.stringify([...age.versions,version])).length>WORKSPACE_BYTES)
     throw new Error('Workspace history exceeds its reserved checkpoint storage');
   // A digest is asynchronous. Check again before publishing the replacement.
   if(age.revision!==expected)throw new Error('Workspace changed. Read the current revision and rebase the edit.');
@@ -137,7 +138,7 @@ export function singularityStatus(world){
   if(!world.runtime?.singularityEnabled)return undefined;
   const pending=(world.programmableAge?.toolQueue??[]).map(({actorId,path,revision,from,nextMinute})=>
     ({actorId,path,revision,from,nextMinute}));
-  return {enabled:true,pending};
+  return {enabled:true,pending,...(world.runtime.developmentCohort?{cohort:{size:world.runtime.developmentCohort.members.length,epoch:world.runtime.developmentCohort.epoch}}:{})};
 }
 
 export function publicProgrammableAge(world){

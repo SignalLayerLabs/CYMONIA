@@ -4,7 +4,7 @@ import {hash32} from '../../world/rng.js';
 import {renewNaturalResources} from '../../world/environment.js';
 import {applyWorldEdits,normalizeSourceReads,normalizeWorldReads,normalizeWorldResult,readWorldPages,worldCollectionLengths} from '../../world/world-kernel.js';
 import {
-  filesAtRevision,discoverProgramming,singularityStatus,recordDevelopment,recordWorldRelease,updateDevelopmentGoal,validateRealmResult,worldFile,writeWorldFiles,
+  WORKSPACE_FILE_LIMIT,filesAtRevision,discoverProgramming,singularityStatus,recordDevelopment,recordWorldRelease,updateDevelopmentGoal,validateRealmResult,worldFile,writeWorldFiles,
 } from '../../world/programmable-age.js';
 
 const FEEDBACK_LIMIT=600;
@@ -124,7 +124,7 @@ function worldSchemas(world,keys,actorId){
 // remain available through pages. Never send complete citizen records.
 function localState(world,actorId){
   const index=world.citizens.findIndex(c=>c.id===actorId);
-  const local={citizens:[],environment:{},resourceDeposits:[]};
+  const local={citizens:[],environment:{},resourceDeposits:[],livingWorld:{waterworks:structuredClone(world.livingWorld?.waterworks||[])}};
   const numbers=(path)=>Object.fromEntries(readWorldPages(world,[{path,start:0,limit:24}])[0]
     .entries?.filter(e=>typeof e.value==='number').map(e=>[e.key,e.value])??[]);
   if(index>=0){
@@ -142,6 +142,7 @@ function localState(world,actorId){
       local.citizens[index][key]=numbers(['citizens',index,key]);
   }
   local.environment=numbers(['environment']);
+  local.environment.naturalReservoirs={waterKg:Number(world.environment?.naturalReservoirs?.waterKg)||0};
   for(const [i,d] of world.resourceDeposits.slice(0,12).entries()){
     local.resourceDeposits.push({type:typeof d.type==='string'?d.type.slice(0,64):null,
       quantity:typeof d.quantity==='number'?d.quantity:null,position:numbers(['resourceDeposits',i,'position'])});
@@ -169,11 +170,24 @@ function worldInput(world,from,to,reads,sourceFiles,sourceReads=[],actorId){
   };
 }
 
-export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispatch=null}={}){
+export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispatch=null,dispatchTimeoutMs=2500}={}){
+  let dispatchBlockedUntil=0;
+  // Transport aborts are best effort. Never retain the canonical writer on
+  // an unresolved service-binding promise or its response-body decode.
+  async function boundedDispatch(invocation){
+    const unavailable=message=>Object.assign(new Error(message),{transient:true});
+    if(Date.now()<dispatchBlockedUntil)throw unavailable('Programmable executor deadline backoff');
+    let timer;
+    try{
+      return await Promise.race([Promise.resolve().then(()=>dispatch(invocation)),new Promise((_,reject)=>{
+        timer=setTimeout(()=>{dispatchBlockedUntil=Date.now()+15000;reject(unavailable('Programmable executor response deadline'));},dispatchTimeoutMs);
+      })]);
+    }finally{clearTimeout(timer);}
+  }
   function run(world,path,entry,input,files,mount=sourceFiles,imports=null){
     const age=world.programmableAge,minute=entry==='stepWorld'?input.frame.from:world.clock.worldMinute;
     const seed=hash32(`${world.seed}|${minute}|${path}`);
-    if(dispatch)return dispatch({
+    if(dispatch)return boundedDispatch({
       path,entry,input,seed,minute,
       files:Object.fromEntries(Object.entries(files).map(([name,hash])=>[name,hash===null?null:age.sources[hash]])),
       sourceRevision:mount===sourceFiles?sourceRevision:null,
@@ -200,6 +214,18 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
     const availableWorldKeys=rootNames(world);
     const previous=age?.releases?.findLast(r=>r.actorId===actor.id&&r.firstExecutionWorldMinute!=null);
     const lastAttempt=world.runtime?.developmentAttempts?.find(item=>item.actorId===actor.id);
+    const ownDrafts=[];
+    for(let i=(age?.versions.length??0)-1;i>=0&&ownDrafts.length<3;i--){
+      const version=age.versions[i];if(version.authorId!==actor.id)continue;
+      for(const file of version.changes){
+        if(!file.hash||age.files[file.path]!==file.hash||ownDrafts.some(d=>d.path===file.path))continue;
+        ownDrafts.push({path:file.path,revision:version.revision,executed:Boolean(age.releases?.some(r=>r.path===file.path&&r.revision===version.revision&&r.firstExecutionWorldMinute!=null&&!r.fault))});
+        if(ownDrafts.length===3)break;
+      }
+    }
+    const slots=Object.values(age?.files||{});
+    const waterSources=world.resourceDeposits.filter(d=>d.type==='water'&&d.quantity>0).slice(0,16)
+      .map(d=>({id:d.id,position:d.position,quantity:d.quantity}));
     const facts=(actor.plans||[]).slice(-5).map(plan=>({status:plan.status,activity:plan.affordanceFamily,
       actions:plan.actions?.slice(-5).map(action=>action.type)}));
     return {
@@ -218,7 +244,8 @@ export function createProgrammableHost(machine,sourceFiles,sourceRevision,{dispa
         changes:previous.changes?.slice(0,10),effects:previous.effects?.slice(0,8)}:undefined,
       currentWorld:deliberating?{lengths,schemas:worldSchemas(world,availableWorldKeys,actor.id)}:
         {lengths,environment:local.environment,resourceDeposits:local.resourceDeposits},
-      sharedCode:sharedCode(age),
+      sharedCode:sharedCode(age),ownDrafts,waterSources,
+      workspaceCapacity:{activeFiles:slots.filter(hash=>hash!==null).length,slotsUsed:slots.length,fileLimit:WORKSPACE_FILE_LIMIT},
       applications:(age?.applications||[]).slice(-12).map(({path,name,revision,intervalMinutes,output,fault})=>
         ({path,name,revision,intervalMinutes,output:JSON.stringify(output).slice(0,160),fault:fault?.slice(0,160)})),
       applicationPaths:(age?.applications||[]).map(app=>app.path),

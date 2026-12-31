@@ -1,5 +1,5 @@
 import {holderCandidates,temporaryShelters} from './decision-objects.js';
-import {riverHydrology,trailMultiplierAt} from './living-world.js';
+import {riverHydrology,trailMultiplierAt,waterworkMargin} from './living-world.js';
 const TAU=Math.PI*2;
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 function seedOf(world){const n=Number(world?.seed);if(Number.isFinite(n))return n;const m=String(world?.worldId||'').match(/(\d{5,})/);return m?Number(m[1]):20260915;}
@@ -11,7 +11,7 @@ export function terrainAt(world,x,y){
   x=clamp(Number(x)||0,0,100);y=clamp(Number(y)||0,0,100);const seed=seedOf(world);
   const large=valueNoise(seed,x/22,y/22,1),detail=valueNoise(seed,x/7.5,y/7.5,2),micro=valueNoise(seed,x/2.7,y/2.7,3);
   const elevation=(large-.5)*3.4+(detail-.5)*1.15;
-  const riverDistance=Math.abs(x-riverCenterX(world,y)),hydrology=riverHydrology(world,y);
+  const hydrology=riverHydrology(world,y),riverDistance=Math.min(Math.abs(x-riverCenterX(world,y)),Math.max(0,waterworkMargin(world,x,y)+hydrology.halfWidth));
   const moisture=clamp(.22+(1-riverDistance/26)*.48+(1-large)*.18+(detail-.5)*.15,0,1);
   let kind='meadow',movementCost=1,cover=.08;
   if(riverDistance<hydrology.halfWidth){kind='river';movementCost=5+hydrology.flow*1.35;cover=0;}

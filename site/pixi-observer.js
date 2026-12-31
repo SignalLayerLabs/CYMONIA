@@ -81,7 +81,7 @@ export class PixiObserverLayer{
     }
     this.staticKey=this.staticSignature(this.state);
   }
-  livingSignature(state){return `${state?.livingWorld?.revision||0}|${state?.livingWorld?.trails?.length||0}|${state?.livingWorld?.stockpiles?.length||0}|${Number(state?.livingWorld?.river?.halfWidth||0).toFixed(2)}`;}
+  livingSignature(state){return `${state?.livingWorld?.revision||0}|${state?.livingWorld?.trails?.length||0}|${state?.livingWorld?.stockpiles?.length||0}|${Number(state?.livingWorld?.river?.halfWidth||0).toFixed(2)}|${JSON.stringify(state?.livingWorld?.waterworks||[])}`;}
   rebuildLiving(){
     const PIXI=globalThis.PIXI,key=this.livingSignature(this.state);this.clearLayer(this.trailLayer);this.clearLayer(this.riverOverlayLayer);this.clearLayer(this.stockpileLayer);
     for(const trail of this.state?.livingWorld?.trails||[]){
@@ -91,6 +91,13 @@ export class PixiObserverLayer{
     const river=new PIXI.Graphics(),hydro=this.state?.livingWorld?.river||{halfWidth:1,flow:1};let started=false;
     for(let y=0;y<=100;y+=1.5){const x=riverCenterXPublic(this.state,y),t=terrainAtPublic(this.state,x,y),p=point(x,y,t.elevation);if(!started){river.moveTo(p.x,p.y);started=true;}else river.lineTo(p.x,p.y);}
     river.stroke({width:Math.max(8,10+Number(hydro.halfWidth||1)*5),color:0x4f98aa,alpha:.22});this.riverOverlayLayer.addChild(river);
+    for(const work of this.state?.livingWorld?.waterworks||[]){
+      if(!work.from)continue;
+      const a=point(work.from.x,work.from.y,terrainAtPublic(this.state,work.from.x,work.from.y).elevation),g=new PIXI.Graphics();
+      if(work.kind==='spring')g.ellipse(a.x,a.y,work.halfWidth*12,work.halfWidth*6).fill({color:0x4f98aa,alpha:.8});
+      else if(work.to){const b=point(work.to.x,work.to.y,terrainAtPublic(this.state,work.to.x,work.to.y).elevation);g.moveTo(a.x,a.y).lineTo(b.x,b.y).stroke({width:Math.max(3,work.halfWidth*10),color:0x4f98aa,alpha:.8});}
+      this.riverOverlayLayer.addChild(g);
+    }
     for(const stock of this.state?.livingWorld?.stockpiles||[]){
       const t=terrainAtPublic(this.state,stock.position.x,stock.position.y),p=point(stock.position.x,stock.position.y,t.elevation),g=new PIXI.Graphics(),size=clamp(Math.sqrt(Math.max(1,Number(stock.massKg)||1)),3,10);
       g.rect(p.x-size,p.y-size*.55,size*2,size*.8).fill({color:0x8d7048,alpha:.72});g.rect(p.x-size*.65,p.y-size*.9,size*1.3,size*.55).fill({color:0xb08a55,alpha:.78});this.stockpileLayer.addChild(g);

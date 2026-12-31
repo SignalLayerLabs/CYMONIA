@@ -185,6 +185,30 @@ export function resourceRenewalFactor(world,deposit,at=world.clock?.worldMinute?
   const scarPenalty=1-.68*scar;
   return clamp(seasonal*pressurePenalty*developmentPenalty*scarPenalty,.03,1.35);
 }
+// Waterworks route existing water deposits; they do not create water or
+// silently alter the natural reservoir. A spring is a widened source outlet.
+export function waterworkSource(world,work){
+  return work&&world.resourceDeposits?.find(d=>d.id===work.sourceId&&d.type==='water'&&Number(d.quantity)>0);
+}
+function segmentDistance(x,y,a,b){
+  const dx=b.x-a.x,dy=b.y-a.y,length=dx*dx+dy*dy;
+  const t=length?clamp(((x-a.x)*dx+(y-a.y)*dy)/length,0,1):0;
+  return Math.hypot(x-a.x-t*dx,y-a.y-t*dy);
+}
+export function waterworkMargin(world,x,y){
+  let margin=Infinity;
+  const works=world.livingWorld?.waterworks;
+  if(!Array.isArray(works)||!works.length)return margin;
+  for(let i=0;i<Math.min(works.length,16);i++){
+    const work=works[i],source=waterworkSource(world,work);
+    if(!source?.position||!Number.isFinite(work.halfWidth)||work.halfWidth<.25||work.halfWidth>3)continue;
+    const to=work.kind==='spring'?source.position:work.to;
+    if(!to||!Number.isFinite(to.x)||!Number.isFinite(to.y))continue;
+    margin=Math.min(margin,segmentDistance(x,y,source.position,to)-work.halfWidth);
+  }
+  return margin;
+}
+
 export function riverHydrology(world,y=50){
   const rain=clamp(world?.environment?.precipitation,0,1),soil=clamp(world?.environment?.soilMoisture,.1,1);
   const pulse=.5+.5*Math.sin((Number(world?.clock?.worldMinute)||0)/480+Number(y||0)*.035);
@@ -564,6 +588,7 @@ export function publicLivingWorld(world,at=world.clock?.worldMinute??0){
     stockpiles:deriveStockpiles(world),
     settlements:deriveSettlements(world,at),
     river:riverHydrology(world,50),
+    ...(Array.isArray(state.waterworks)?{waterworks:state.waterworks.slice(0,16).flatMap(work=>{const source=waterworkSource(world,work);const to=work.kind==='river'&&work.to?{x:work.to.x,y:work.to.y}:undefined;return source?[{id:work.id,kind:work.kind,sourceId:work.sourceId,halfWidth:work.halfWidth,from:{x:source.position.x,y:source.position.y},...(to?{to}:{})}]:[];})}:{}),
     ecology,
     scars:Object.entries(state.scars||{}).map(([key,s])=>({key,position:s.position,kind:s.kind,severity:Number(scarPressureAt(world,s.position,at,4).toFixed(3)),lastWorldMinute:s.lastWorldMinute})).filter(s=>s.severity>.01).slice(0,80)
   };
