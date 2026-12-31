@@ -307,3 +307,63 @@ test('bounded personal lookups resolve collisions, inactive duplicates and previ
   assert.equal(knows(a,one),true);
   assert.equal(remembersEntity(a,'replacement'),true);
 });
+
+test('colliding resident concept codes share the fixed-size lookup cache instead of rescanning packed columns',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),c=instance.world.citizens[0];
+  const {knowledgeStorage}=await import('../world/knowledge-storage.js');
+  c.knowledge=entries();instance.registerCitizenEvidence();const store=knowledgeStorage(c.knowledge);
+  const slots=new Map();let pair;
+  for(let i=0;i<c.knowledge.length;i++){const slot=store.concepts.readCode(i)&511;if(slots.has(slot)){pair=[slots.get(slot),i];break;}slots.set(slot,i);}
+  assert.ok(pair);
+  const [a,b]=pair.map(i=>`archive:${i}`);let scans=0;
+  const first=store.firstActiveConcept.bind(store);store.firstActiveConcept=(...args)=>{scans++;return first(...args);};
+  for(let i=0;i<100;i++){assert.equal(knows(c,a),true);assert.equal(knows(c,b),true);}
+  assert.equal(scans,2,'two cacheable colliding keys should each scan only once');
+  assert.equal(store.conceptMembership.entries.byteLength,2048);
+});
+
+test('multi-entity evidence uses a sparse exception scan while preserving exact source-row order',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),c=instance.world.citizens[0];
+  const {knowledgeStorage}=await import('../world/knowledge-storage.js');
+  c.knowledge=entries();c.knowledge[777].provenance.push({kind:'observation',evidence:{entityId:'object:42'}});
+  instance.registerCitizenEvidence();const store=knowledgeStorage(c.knowledge),column=store.entities;
+  let probes=0;const matches=column.matches.bind(column);column.matches=(...args)=>{probes++;return matches(...args);};
+  const results=knowledgeForEntity(c,'object:42').map(k=>k.concept);
+  assert.deepEqual(results,['archive:42','archive:777']);
+  assert.ok(probes<=2,`only sparse exceptions should require matches; got ${probes}`);
+});
+
+test('mature knowledge uses a bounded exact numeric membership directory and tracks teaching and forgetting',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),c=instance.world.citizens[0],archive=instance.knowledgeArchive;
+  const {knowledgeStorage}=await import('../world/knowledge-storage.js');
+  c.knowledge=Array.from({length:12000},(_,i)=>({concept:`mature:${i}`,active:true,provenance:[]}));
+  instance.registerCitizenEvidence();const store=knowledgeStorage(c.knowledge);
+  let scans=0;const first=store.firstActiveConcept.bind(store);store.firstActiveConcept=(...args)=>{scans++;return first(...args);};
+  for(let i=0;i<600;i++)assert.equal(knows(c,`mature:${i*11}`),true);
+  assert.ok(scans<=8,`after bounded warmup mature membership should not scan packed history per query: ${scans}`);
+  assert.ok(archive.stats().hotMembershipBytes>0&&archive.stats().hotMembershipBytes<=1048576);
+  forget(c,'mature:11');assert.equal(knows(c,'mature:11'),false);
+  c.knowledge.push({concept:'mature:11',active:true,provenance:[]});assert.equal(knows(c,'mature:11'),true);
+  c.knowledge.push({concept:'new-idea',active:true,provenance:[]});assert.equal(knows(c,'new-idea'),true);
+  archive.releaseReadCaches({dropLookupIndexes:true});assert.equal(archive.stats().hotMembershipBytes,0);
+  assert.equal(knows(c,'new-idea'),true);
+});
+
+test('mature known-entity membership uses the same bounded numeric cache and invalidates on replacement',async t=>{
+  const storage=sqliteStorage();t.after(()=>storage.db.close());
+  const {instance}=await wake(storage),c=instance.world.citizens[0],archive=instance.knowledgeArchive;
+  const {remembersEntity}=await import('../world/epistemics.js');
+  c.knownEntityIds=Array.from({length:2000},(_,i)=>'large-known:'+i);instance.registerCitizenEvidence();
+  assert.equal(remembersEntity(c,'large-known:1750'),true);
+  assert.equal(archive.stats().hotMembershipBytes,0,'a single cross-resident lookup must not allocate a large directory');
+  for(let i=0;i<16;i++)assert.equal(remembersEntity(c,'large-known:'+i),true);
+  assert.ok(archive.stats().hotMembershipBytes>0);
+  archive.stringCode('newly-known');assert.equal(remembersEntity(c,'newly-known'),false);
+  c.knownEntityIds.push('newly-known');assert.equal(remembersEntity(c,'newly-known'),true);
+  c.knownEntityIds[2000]='replacement-id';assert.equal(remembersEntity(c,'newly-known'),false);assert.equal(remembersEntity(c,'replacement-id'),true);
+  archive.releaseReadCaches({dropLookupIndexes:true});assert.equal(archive.stats().hotMembershipBytes,0);
+  assert.equal(remembersEntity(c,'replacement-id'),true);
+});
