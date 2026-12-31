@@ -240,6 +240,23 @@ export function worldPresentation(value){
   return {frame:{width:frame.width,height:frame.height,rgba:frame.rgba}};
 }
 
+function validateWaterworks(world){
+  const works=world.livingWorld?.waterworks;
+  if(works===undefined)return;
+  if(!Array.isArray(works)||works.length>16)throw new Error('Waterworks must be an array of at most 16 channels or springs');
+  const bounded=p=>coordinates(p)&&p.x>=0&&p.x<=100&&p.y>=0&&p.y<=100;
+  const ids=new Set();
+  for(const work of works){
+    const source=world.resourceDeposits?.find(d=>d.id===work?.sourceId&&d.type==='water');
+    if(!record(work)||typeof work.id!=='string'||!work.id||work.id.length>120||ids.has(work.id)||
+      !['river','spring'].includes(work.kind)||!source||!bounded(source.position)||
+      !Number.isFinite(work.halfWidth)||work.halfWidth<.25||work.halfWidth>3||
+      (work.kind==='river'&&!bounded(work.to)))
+      throw new Error('Invalid waterwork: choose a unique id, valid water source, width 0.25–3 and bounded river endpoint');
+    ids.add(work.id);
+  }
+}
+
 function validateAdapter(world,edits){
   const touched=new Map();
   for(const {path,remove} of edits){
@@ -248,6 +265,7 @@ function validateAdapter(world,edits){
     // Removing an array element can shift accounts and records edited earlier.
     touched.get(branch).add(path.length===2&&remove?undefined:index);
   }
+  if(touched.has('livingWorld')||touched.has('resourceDeposits'))validateWaterworks(world);
   for(const [branch,indices] of touched){
     if(branch==='presentation'&&world.presentation?.frame!==undefined&&!worldPresentation(world.presentation))
       throw new Error('Presentation requires a bounded RGBA frame');

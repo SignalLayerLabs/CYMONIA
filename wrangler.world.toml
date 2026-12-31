@@ -18,6 +18,8 @@ SYSTEM_REPAIR_ID = "2026-10-30-survival-deterioration"
 AUTONOMOUS_WORKERS_AI = "false"
 PROGRAMMABLE_AGE = "true"
 SINGULARITY = "true"
+SINGULARITY_COHORT_LIMIT = "30"
+SINGULARITY_FAST_INTERVAL = "8"
 BRAIN_MODEL = "@cf/zai-org/glm-4.7-flash"
 
 [[durable_objects.bindings]]

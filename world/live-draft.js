@@ -72,6 +72,26 @@ export function withWorld(input,develop){
   place('build','buildings',{kind:'structure',massKg:1,materials:{},footprintRadius:2,
     protection:{thermal:0,precipitation:0}});
   place('make','objects',{kind:'artifact',quantity:1,material:'composite',massPerUnitKg:1,holderId:null});
+  // A spring is a real gatherable deposit, funded by the existing water
+  // reservoir. Standard renewal continues to debit the same reservoir.
+  if(!Object.hasOwn(local,'spring'))Object.defineProperty(local,'spring',{configurable:true,value:(spec={})=>{
+    const actor=world.citizens[index],position=spec.position??{...actor.position};
+    const quantity=spec.quantity??25,renewPerDay=spec.renewPerDay??0,halfWidth=spec.halfWidth??.8;
+    if(!Number.isFinite(position.x)||!Number.isFinite(position.y)||position.x<0||position.x>100||position.y<0||position.y>100||
+      !Number.isFinite(quantity)||quantity<=0||quantity>10000||!Number.isFinite(renewPerDay)||renewPerDay<0||renewPerDay>10000||
+      !Number.isFinite(halfWidth)||halfWidth<.25||halfWidth>3)throw new Error('Invalid spring geography or finite water budget');
+    const reserve=world.environment.naturalReservoirs;
+    if(quantity>reserve.waterKg)throw new Error('Not enough water remains in the natural reservoir');
+    const works=Array.from(world.livingWorld.waterworks||[],work=>structuredClone(work));
+    if(works.length>=16)throw new Error('The valley has reached its waterworks budget');
+    const list=world.resourceDeposits,id=['spring',input.frame.to,input.revision,list.length].join(':');
+    reserve.waterKg-=quantity;
+    list.push({id,type:'water',quantity,renewPerDay,position:{x:position.x,y:position.y},accessDifficulty:.08,
+      provenance:{type:'RESIDENT_CODE',actorId:actor.id,minute:input.frame.to}});
+    world.livingWorld.waterworks=[...works,{id,kind:'spring',sourceId:id,halfWidth}];
+    return list[list.length-1];
+  }});
+
   const result=develop({...input,world,self:world.citizens[index],console:{log,info:log,warn:log,error:log}});
 
   if(result?.edits!==undefined&&!Array.isArray(result.edits))throw new Error('Expected an array of edits');
