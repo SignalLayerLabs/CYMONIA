@@ -36,11 +36,22 @@ import {hasPhysicalPayload,physicalActionView} from './physical-actions.js';
 import {knownProcedure,rememberProcedure,recordProcedureOutcome,learnProcedure,teachProcedure,modifyProcedure,decayProcedureKnowledge,procedureSummary} from './procedures.js';
 
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
-function perceiveLocal(world,citizen,at,positions,shelters){const position=positions.get(citizen.id);const discoveries=[...perceiveResources(world,citizen,at,null,position),...perceiveStructures(world,citizen,at,null,position,shelters)];perceiveObjects(world,citizen,at,null,position,{passive:true});if(discoveries.length)queueCognition(world,citizen,'discovery',.65,at,discoveries[0]);for(const other of world.citizens){if(other.id===citizen.id||!other.alive)continue;const otherPosition=positions.get(other.id);if(dist(position,otherPosition)>8)continue;
+function* perceiveLocal(world,citizen,at,positions,shelters,profileOffset){
+  const position=positions.get(citizen.id);
+  const resources=perceiveResources(world,citizen,at,null,position);
+  if(profileOffset)yield ['profile:resources',profileOffset];
+  const structures=perceiveStructures(world,citizen,at,null,position,shelters);
+  if(profileOffset)yield ['profile:structures',profileOffset];
+  const discoveries=[...resources,...structures];
+  perceiveObjects(world,citizen,at,null,position,{passive:true});
+  if(profileOffset)yield ['profile:objects',profileOffset];
+  if(discoveries.length)queueCognition(world,citizen,'discovery',.65,at,discoveries[0]);for(const other of world.citizens){if(other.id===citizen.id||!other.alive)continue;const otherPosition=positions.get(other.id);if(dist(position,otherPosition)>8)continue;
   const life=citizen.cognition?.life;
   if(life&&typeof life==='object'&&life.latestEncounter?.minute!==at)
     life.latestEncounter={otherId:other.id,minute:at};
-  recordSpatialObservation(citizen,other.id,otherPosition,at,'citizen');if(!knowsEntity(citizen,other.id)){citizen.knownEntityIds.push(other.id);queueCognition(world,citizen,'encounter',.5,at,other.id);recordMemory(citizen,{kind:'episodic',content:{encounter:other.id},source:{kind:'observation'},confidence:.9,salience:.45,worldMinute:at});}}}
+  recordSpatialObservation(citizen,other.id,otherPosition,at,'citizen');if(!knowsEntity(citizen,other.id)){citizen.knownEntityIds.push(other.id);queueCognition(world,citizen,'encounter',.5,at,other.id);recordMemory(citizen,{kind:'episodic',content:{encounter:other.id},source:{kind:'observation'},confidence:.9,salience:.45,worldMinute:at});}}
+  if(profileOffset)yield ['profile:social',profileOffset];
+}
 function runReflex(world,citizen,at){
   if(!citizen.alive||citizen.currentActionId)return;
   let proposal;
@@ -174,7 +185,7 @@ function resolveWorkshopAction(world,citizen,action,at){
 }
 function resolveAction(world,a,at){const c=world.citizens.find(x=>x.id===a.actorId);if(!c||!c.alive)return;if(a.type==='WORKSHOP'){resolveWorkshopAction(world,c,a,at);return;}if(a.type==='PROGRAM'){authorProgram(world,c,a.payload?.sourcePlanId,at);return;}if(hasPhysicalPayload(a))return resolvePhysicalAction(world,c,a,at);if(a.type==='DRINK')consumeRation(world,c,a,'water',.7,x=>restoreHydration(x,30),at);else if(a.type==='EAT')consumeRation(world,c,a,'food',.3,x=>restoreCalories(x,25),at);else if(a.type==='GATHER')gather(world,c,a,at);else if(a.type==='PICKUP')pickup(world,c,a,at);else if(a.type==='DROP')drop(world,c,a,at);else if(a.type==='DESTROY'||a.type==='DISMANTLE')return applyDestruction(world,c,a.targetId,{mode:a.type,effortMinutes:a.payload?.effortMinutes||a.endsWorldMinute-a.startedWorldMinute},at);else if(a.type==='REPAIR')applyRepair(world,c,a.targetId,a.payload?.materialObjectId,{effortMinutes:a.payload?.effortMinutes||a.endsWorldMinute-a.startedWorldMinute},at);else if(a.type==='TEACH'&&a.payload?.procedureId){const target=world.citizens.find(x=>x.id===a.targetId&&x.alive);if(!target)throw new Error('procedure_receiver_unavailable');teachProcedure(world,c,target,a.payload.procedureId,{actionId:a.id,imperfect:Boolean(a.payload.imperfect)},at);updateRelationship(world,c,target.id,{familiarity:.02,trust:.01},at);updateRelationship(world,target,c.id,{familiarity:.03,trust:.025},at);}else if(a.type==='TEACH'){const target=world.citizens.find(x=>x.id===a.targetId&&x.alive),concept=a.payload?.concept;if(target&&concept&&knows(c,concept)){const known=knows(target,concept);learn(target,concept,{kind:'teaching',from:c.id,eventId:a.id},.65,at);appendEvent(world,'CONCEPT_TAUGHT',c.id,{receiverId:target.id,conceptId:concept},[a.id],at);updateRelationship(world,c,target.id,{familiarity:.02,trust:.01},at);updateRelationship(world,target,c.id,{familiarity:.03,trust:.025},at);if(!known)queueCognition(world,target,'new_concept',.72,at,a.id);}}else if(a.type==='COMMUNICATE')primitiveCommunicate(world,c,a,at);else if(a.type==='PROMISE'){const t=world.citizens.find(x=>x.id===a.targetId&&x.alive);const cm=makeCommitment(world,c,{kind:a.payload?.kindCode||'other',counterpartyId:a.targetId,terms:{purposeConcept:a.payload?.purposeConcept||null}},at);if(t){updateRelationship(world,c,t.id,{familiarity:.02,obligation:.03},at);updateRelationship(world,t,c.id,{familiarity:.01},at);if(cm.kind==='join')maybeFormOrganization(world,c,t,a.payload?.purposeConcept,at);}}else if(a.type==='CLAIM')makeClaim(world,c,{subject:a.payload?.subjectId||a.targetId||c.id,predicate:a.payload?.predicateCode||'other',purposeConcept:a.payload?.purposeConcept||null},at);else if(a.type==='EXPERIMENT'){const experiment=runExperiment(world,c,{inputConcepts:a.concepts||[],targetIds:a.payload?.targetIds||[],method:a.payload?.methodCode||'observe'},at);if(experiment.discoveredConceptIds.length)queueCognition(world,c,'experiment_success',.78,at,experiment.id);}else if(a.type==='BUILD'){const project=build(world,c,a,at);if(project?.status==='completed')queueCognition(world,c,'construction_completed',.9,at,project.id);}else if(a.type==='TRANSFER'&&a.payload?.objectId&&a.targetId){transferObject(world,a.payload.objectId,a.targetId,at);const target=world.citizens.find(x=>x.id===a.targetId&&x.alive);if(target){updateRelationship(world,c,target.id,{familiarity:.02,trust:.018,affection:.008},at);updateRelationship(world,target,c.id,{familiarity:.025,trust:.025,affection:.012},at);}}else if(['CUT','DIG','HEAT','COOL','MIX','ASSEMBLE'].includes(a.type)){const object=genericTransform(world,c,a,at);if(object)queueCognition(world,c,'material_event',.64,at,object.id);}else if(a.type==='CARE'){const t=world.citizens.find(x=>x.id===a.targetId&&x.alive);if(t&&c.body.calories>15){c.body.calories-=2;restoreCalories(t,8);restoreHydration(t,5);appendEvent(world,'CARE_GIVEN',c.id,{targetId:t.id},[a.id],at);updateRelationship(world,c,t.id,{affection:.035,trust:.02},at);updateRelationship(world,t,c.id,{affection:.045,trust:.05},at);}}else if(a.type==='ATTACK'){const t=world.citizens.find(x=>x.id===a.targetId&&x.alive);if(t){const harm=4+Math.round(c.psychology.aggression*12);t.body.health=Math.max(0,t.body.health-harm);t.body.injuries.push({source:a.id,severity:harm/100,worldMinute:at});const event=appendEvent(world,'VIOLENCE',c.id,{against:t.id,harm},[a.id],at);createGrievance(world,t.id,c.id,{targetId:t.id,severity:Math.min(.8,harm/25),causeId:event.id,kind:'violence'},at);updateRelationship(world,c,t.id,{trust:-.08,affection:-.06},at);updateRelationship(world,t,c.id,{trust:-.16,affection:-.12,fear:.18},at);queueCognition(world,c,'conflict',.88,at,event.id);queueCognition(world,t,'conflict',.95,at,event.id);if(t.body.health<=0)killCitizen(world,t,'trauma',at);}}else if(a.type==='REPRODUCE'){const t=world.citizens.find(x=>x.id===a.targetId&&x.alive);if(t){try{const pregnancy=conceive(world,c,t,at);queueCognition(world,c,'reproduction',.76,at,pregnancy.id);queueCognition(world,t,'reproduction',.76,at,pregnancy.id);}catch{}}}}
 export function nextWorldBoundary(world,cursor,target){let next=Math.min(target,cursor+30);for(const a of world.actions)if(a.status==='active'&&a.endsWorldMinute>cursor)next=Math.min(next,a.endsWorldMinute);for(const c of world.citizens){const due=c.body.pregnancy?.dueWorldMinute;if(due>cursor)next=Math.min(next,due);}return Math.max(cursor+1,next);}
-function* stepSegment(world,from,to,environmentStep,batch){
+function* stepSegment(world,from,to,environmentStep,batch,profileEvery){
   environmentStep(world,from,to);const delta=to-from;advanceDecomposition(world,delta,to);advanceLivingWorld(world,from,to);advanceDestructionState(world,to);decayProcedureKnowledge(world,from,to);
   const actions=new Map();
   for(const a of world.actions)if(a.status==='active'&&!actions.has(a.id))actions.set(a.id,a);
@@ -186,6 +197,7 @@ function* stepSegment(world,from,to,environmentStep,batch){
   const completionBodies=new Map();
   for(const c of world.citizens){
     if(batch!==Infinity&&c.alive&&processed++%batch===0)yield ['perception',processed];
+    const profileOffset=batch!==Infinity&&c.alive&&profileEvery>0&&(processed-1)%profileEvery===0?processed:0;
     advanceBody(world,c,delta,shelters);
     advanceDisease(world,c,from,to);
     if(!c.alive)continue;
@@ -197,12 +209,13 @@ function* stepSegment(world,from,to,environmentStep,batch){
     recordStructureUse(world,c,positions.get(c.id),delta,to,shelters,action??null);
     ageCognitionDebt(c,delta);
     decayMemories(c,to);
+    if(profileOffset)yield ['profile:body',profileOffset];
     // Stagger background scans by citizen, including boundaries that span
     // their slot. Always refresh before a choice or action completion.
     const phase=dense?hash32(c.id)%5:0;
     if(!dense||!action||action.endsWorldMinute<=to||
        Math.floor((from+phase)/5)!==Math.floor((to+phase)/5))
-      perceiveLocal(world,c,to,positions,shelters);
+      yield* perceiveLocal(world,c,to,positions,shelters,profileOffset);
     if(c.body.health<=0)killCitizen(world,c,'disease_or_biology',to);
   }
   advancePregnancies(world,to);world.clock.worldMinute=to;
@@ -251,6 +264,7 @@ function* stepSegment(world,from,to,environmentStep,batch){
   for(const c of world.citizens)if(c.alive&&!c.currentActionId){
     if(decisionBatch!==Infinity&&processed++%decisionBatch===0)yield ['plan',processed];
     withDecisionObjects(world,()=>runReflex(world,c,to),planningObjects);
+    if(decisionBatch!==Infinity&&profileEvery>0&&(processed-1)%profileEvery===0)yield ['profile:plan',processed];
   }
 }
 
@@ -263,14 +277,14 @@ export function advanceWorldTo(world,nowMs=Date.now(),options={}){
   while(!result.done)result=steps.next();
   return result.value;
 }
-export function* advanceWorldSteps(world,nowMs,{maxSegments=Infinity,environmentStep=advanceEnvironment,batch=Infinity}={}){
+export function* advanceWorldSteps(world,nowMs,{maxSegments=Infinity,environmentStep=advanceEnvironment,batch=Infinity,profileEvery=0}={}){
   compactOperationalState(world);
   const target=worldMinuteAt(world,nowMs);
   let cursor=world.clock.worldMinute,segments=0;
   if(target<=cursor)return world;
   while(cursor<target&&segments<maxSegments){
     const next=nextWorldBoundary(world,cursor,target);
-    yield* stepSegment(world,cursor,next,environmentStep,batch);compactOperationalState(world);
+    yield* stepSegment(world,cursor,next,environmentStep,batch,profileEvery);compactOperationalState(world);
     cursor=next;segments++;
   }
   for(const c of world.citizens){

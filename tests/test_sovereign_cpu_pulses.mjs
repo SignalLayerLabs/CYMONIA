@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {SovereignWorld,advanceWorldBounded} from '../worker/src/index.js';
-import {createSovereignGenesis,advanceWorldTo} from '../world/index.js';
+import {createSovereignGenesis,advanceWorldTo,advanceWorldSteps} from '../world/index.js';
 
 function activeWorld(){
   const world=createSovereignGenesis({realEpochMs:0});
@@ -239,6 +239,18 @@ test('a cooperative recovery boundary preserves every simultaneous action and ma
   assert.ok(yields>20);
   assert.deepEqual(actual,expected);
   assert.deepEqual(parallel,full);
+});
+
+test('sampled diagnostic boundaries preserve deterministic state and isolate perception work',()=>{
+  const normal=activeWorld();
+  for(const a of normal.actions)if(a.status==='active')a.endsWorldMinute=2;
+  const sampled=structuredClone(normal);
+  advanceWorldTo(normal,2000,{maxSegments:1});
+  const trace=[...advanceWorldSteps(sampled,2000,{maxSegments:1,batch:12,profileEvery:24})];
+  for(const phase of ['profile:body','profile:resources','profile:structures','profile:objects','profile:social','profile:plan'])
+    assert.ok(trace.some(([name])=>name===phase),`missing ${phase}`);
+  assert.ok(trace.filter(([name])=>name.startsWith('profile:')).length<60);
+  assert.deepEqual(sampled,normal);
 });
 
 test('late large-world pulses end on the shared action boundary without a second partial physics pass',async t=>{
